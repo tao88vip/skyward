@@ -8,9 +8,6 @@
 
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 /// The unit avbtool lays an image and its vbmeta image out in.
 const BLOCK: usize = 4096;
@@ -21,21 +18,15 @@ const RELEASE: &[u8] = b"skyward-pack";
 
 /// `image` grown to fill a `partition_size`-byte partition named
 /// `partition`: the image, its vbmeta image from the next block on, and the
-/// footer locating that in the partition's last bytes, zeros between.
-pub fn footed(
-    image: &[u8],
-    partition: &str,
-    partition_size: usize,
-    salt: &[u8],
-    inherited: &[u8],
-) -> Result<Vec<u8>> {
-    let digest = Sha256::new()
-        .chain_update(salt)
-        .chain_update(image)
-        .finalize();
+/// footer locating that in the partition's last bytes, zeros between. The
+/// vbmeta image carries `rollback_index`, which the bootloader holds against
+/// its stored one per partition: a stock recovery written there first set
+/// the bar, and a lower image is refused as a rollback even unlocked.
+pub fn footed(image: &[u8], partition: &str, partition_size: usize, salt: &[u8], rollback_index: u64, inherited: &[u8]) -> Result<Vec<u8>> {
+    let digest = Sha256::new().chain_update(salt).chain_update(image).finalize();
     let mut descriptors = hash_descriptor(image.len() as u64, partition, salt, &digest);
     descriptors.extend_from_slice(inherited);
-    let vbmeta = vbmeta(&descriptors);
+    let vbmeta = vbmeta(&descriptors, rollback_index);
     let offset = image.len().next_multiple_of(BLOCK);
     let end = offset + vbmeta.len().next_multiple_of(BLOCK);
     ensure!(
@@ -56,95 +47,6 @@ pub fn footed(
     }
     out.resize(partition_size, 0);
     Ok(out)
-}
-
-/// The property descriptors in the vbmeta image at the end of `image`, copied
-/// as they are. A bootloader reads the boot image's security patch from
-/// them, and the secure world binds storage keys to the value it read.
-pub fn inherited_properties(image: &Path) -> Result<Vec<u8>> {
-    let mut file = File::open(image)?;
-    let length = file.seek(SeekFrom::End(0))?;
-    ensure!(
-        length >= FOOTER_LEN as u64,
-        "{} is too short to hold an AVB footer",
-        image.display()
-    );
-    file.seek(SeekFrom::Start(length - FOOTER_LEN as u64))?;
-    let mut footer = [0u8; FOOTER_LEN];
-    file.read_exact(&mut footer)?;
-    ensure!(
-        &footer[..4] == b"AVBf",
-        "{} does not end in an AVB footer",
-        image.display()
-    );
-    let vbmeta_offset = be64(&footer[20..28]);
-    let vbmeta_size = be64(&footer[28..36]);
-    ensure!(
-        vbmeta_offset
-            .checked_add(vbmeta_size)
-            .is_some_and(|end| end <= length),
-        "the AVB footer of {} names a vbmeta image outside it",
-        image.display()
-    );
-    let mut vbmeta = vec![0u8; usize::try_from(vbmeta_size)?];
-    file.seek(SeekFrom::Start(vbmeta_offset))?;
-    file.read_exact(&mut vbmeta)?;
-    ensure!(
-        &vbmeta[..4] == b"AVB0",
-        "the vbmeta image of {} has no AVB0 header",
-        image.display()
-    );
-    let authentication = be64(&vbmeta[12..20]);
-    let descriptors_offset = be64(&vbmeta[96..104]);
-    let descriptors_size = be64(&vbmeta[104..112]);
-    let start = 256u64
-        .checked_add(authentication)
-        .and_then(|n| n.checked_add(descriptors_offset))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "the vbmeta image of {} has overflowed offsets",
-                image.display()
-            )
-        })?;
-    let end = start
-        .checked_add(descriptors_size)
-        .filter(|end| *end <= vbmeta.len() as u64)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "the vbmeta image of {} has descriptors outside it",
-                image.display()
-            )
-        })?;
-    let descriptors = &vbmeta[start as usize..end as usize];
-    let mut properties = Vec::new();
-    let mut at = 0usize;
-    while at < descriptors.len() {
-        ensure!(
-            at + 16 <= descriptors.len(),
-            "the vbmeta image of {} has a cut descriptor",
-            image.display()
-        );
-        let tag = be64(&descriptors[at..at + 8]);
-        let following = be64(&descriptors[at + 8..at + 16]);
-        let end = (at + 16)
-            .checked_add(usize::try_from(following)?)
-            .filter(|end| *end <= descriptors.len())
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "the vbmeta image of {} has a descriptor outside it",
-                    image.display()
-                )
-            })?;
-        if tag == 0 {
-            properties.extend_from_slice(&descriptors[at..end]);
-        }
-        at = end;
-    }
-    Ok(properties)
-}
-
-fn be64(bytes: &[u8]) -> u64 {
-    u64::from_be_bytes(bytes.try_into().expect("eight bytes"))
 }
 
 /// A descriptor saying the first `image_size` bytes of `partition`, salted
@@ -174,7 +76,7 @@ fn hash_descriptor(image_size: u64, partition: &str, salt: &[u8], digest: &[u8])
 
 /// An unsigned vbmeta image holding `descriptors`: its header, an empty
 /// authentication block and the descriptors as its auxiliary block.
-fn vbmeta(descriptors: &[u8]) -> Vec<u8> {
+fn vbmeta(descriptors: &[u8], rollback_index: u64) -> Vec<u8> {
     let aux = descriptors.len().next_multiple_of(64);
     let mut v = Vec::with_capacity(HEADER_LEN + aux);
     v.extend_from_slice(b"AVB0");
@@ -186,12 +88,14 @@ fn vbmeta(descriptors: &[u8]) -> Vec<u8> {
     // No signing algorithm.
     v.extend_from_slice(&0u32.to_be_bytes());
     // The offsets and sizes of the hash, the signature, the public key, its
-    // metadata and the descriptors, then the rollback index.
+    // metadata and the descriptors, then the rollback index, which ends the
+    // eleven 8-byte fields of the header at the flags.
     let n = descriptors.len();
-    for field in [0, 0, 0, 0, n, 0, n, 0, 0, n, 0] {
-        v.extend_from_slice(&(field as u64).to_be_bytes());
+    let fields: [u64; 11] = [0, 0, 0, 0, n as u64, 0, n as u64, 0, 0, n as u64, rollback_index];
+    for field in fields {
+        v.extend_from_slice(&field.to_be_bytes());
     }
-    // The flags and the rollback index location.
+    // The flags, and the four zero bytes before the release string.
     v.extend_from_slice(&0u32.to_be_bytes());
     v.extend_from_slice(&0u32.to_be_bytes());
     v.extend_from_slice(RELEASE);
@@ -201,10 +105,75 @@ fn vbmeta(descriptors: &[u8]) -> Vec<u8> {
     v
 }
 
+/// The property descriptors in the vbmeta image at the end of `stock`,
+/// copied as they are. A bootloader reads the boot image's security patch
+/// from them, and the secure world binds storage keys to the value it read.
+pub fn inherited_properties(stock: &[u8]) -> Result<Vec<u8>> {
+    ensure!(stock.len() >= FOOTER_LEN, "the stock image is too short to hold an AVB footer");
+    let footer = &stock[stock.len() - FOOTER_LEN..];
+    ensure!(&footer[..4] == b"AVBf", "the stock image does not end in an AVB footer");
+    let vbmeta_offset = be64(&footer[20..28]);
+    let vbmeta_size = be64(&footer[28..36]);
+    let vbmeta_end = vbmeta_offset
+        .checked_add(vbmeta_size)
+        .filter(|end| *end <= stock.len() as u64)
+        .ok_or_else(|| anyhow::anyhow!("the AVB footer names a vbmeta image outside the stock image"))?;
+    let vbmeta = &stock[usize::try_from(vbmeta_offset)?..usize::try_from(vbmeta_end)?];
+    ensure!(vbmeta.len() >= HEADER_LEN && &vbmeta[..4] == b"AVB0", "the vbmeta image has no AVB0 header");
+    let authentication = be64(&vbmeta[12..20]);
+    let descriptors_offset = be64(&vbmeta[96..104]);
+    let descriptors_size = be64(&vbmeta[104..112]);
+    let start = (HEADER_LEN as u64)
+        .checked_add(authentication)
+        .and_then(|n| n.checked_add(descriptors_offset))
+        .ok_or_else(|| anyhow::anyhow!("the vbmeta image has overflowed offsets"))?;
+    let end = start
+        .checked_add(descriptors_size)
+        .filter(|end| *end <= vbmeta.len() as u64)
+        .ok_or_else(|| anyhow::anyhow!("the vbmeta image has descriptors outside it"))?;
+    let descriptors = &vbmeta[usize::try_from(start)?..usize::try_from(end)?];
+    let mut properties = Vec::new();
+    let mut at = 0usize;
+    while at < descriptors.len() {
+        ensure!(at + 16 <= descriptors.len(), "the vbmeta image has a cut descriptor");
+        let tag = be64(&descriptors[at..at + 8]);
+        let following = be64(&descriptors[at + 8..at + 16]);
+        let end = (at + 16)
+            .checked_add(usize::try_from(following)?)
+            .filter(|end| *end <= descriptors.len())
+            .ok_or_else(|| anyhow::anyhow!("the vbmeta image has a descriptor outside it"))?;
+        if tag == 0 {
+            properties.extend_from_slice(&descriptors[at..end]);
+        }
+        at = end;
+    }
+    Ok(properties)
+}
+
+fn be64(bytes: &[u8]) -> u64 {
+    u64::from_be_bytes(bytes.try_into().expect("eight bytes"))
+}
+
+/// The rollback index of the unsigned vbmeta image at `vbmeta_offset` in a
+/// stock recovery image, which the built recovery carries on: the
+/// bootloader refuses an image whose index is below the one stored on the
+/// phone, whatever the lock state.
+pub fn stock_rollback_index(stock: &[u8]) -> Option<u64> {
+    let footer = stock.len().checked_sub(FOOTER_LEN)?;
+    if stock.get(footer..footer + 4)? != b"AVBf" {
+        return None;
+    }
+    let offset = u64::from_be_bytes(stock[footer + 20..footer + 28].try_into().ok()?) as usize;
+    let header = stock.get(offset..offset + HEADER_LEN)?;
+    if header.get(..4)? != b"AVB0" {
+        return None;
+    }
+    Some(u64::from_be_bytes(header[112..120].try_into().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     const SALT: [u8; 32] = [0x5a; 32];
 
@@ -222,7 +191,7 @@ mod tests {
     #[test]
     fn the_footer_is_avbtools_byte_for_byte() {
         for len in [4096, 1000] {
-            let got = footed(&vec![b'S'; len], "recovery", 81920, &SALT, &[]).unwrap();
+            let got = footed(&vec![b'S'; len], "recovery", 81920, &SALT, 0, &[]).unwrap();
             assert!(got == avbtool(len), "a {len}-byte image");
         }
     }
@@ -230,11 +199,8 @@ mod tests {
     #[test]
     fn an_image_that_leaves_no_room_for_its_vbmeta_and_footer_is_refused() {
         let image = vec![b'S'; 8192];
-        assert!(
-            footed(&image, "recovery", 16384, &SALT, &[]).is_ok(),
-            "a block each for the vbmeta image and the footer"
-        );
-        assert!(footed(&image, "recovery", 12288, &SALT, &[]).is_err());
+        assert!(footed(&image, "recovery", 16384, &SALT, 0, &[]).is_ok(), "a block each for the vbmeta image and the footer");
+        assert!(footed(&image, "recovery", 12288, &SALT, 0, &[]).is_err());
     }
 
     #[test]
@@ -252,9 +218,21 @@ mod tests {
         let following = (property.len() - 16) as u64;
         property[8..16].copy_from_slice(&following.to_be_bytes());
 
-        let image = footed(&vec![b'S'; 4096], "recovery", 81920, &SALT, &property).unwrap();
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&image).unwrap();
-        assert_eq!(inherited_properties(file.path()).unwrap(), property);
+        let image = footed(&vec![b'S'; 4096], "recovery", 81920, &SALT, 0, &property).unwrap();
+        assert_eq!(inherited_properties(&image).unwrap(), property);
+    }
+
+    #[test]
+    fn the_rollback_index_is_carried_from_the_stock_image() {
+        for len in [4096, 1000] {
+            let stock = avbtool(len);
+            assert_eq!(stock_rollback_index(stock), Some(0), "an avbtool image");
+        }
+        let mut raised = avbtool(4096).to_vec();
+        let footer = raised.len() - FOOTER_LEN;
+        let offset = u64::from_be_bytes(raised[footer + 20..footer + 28].try_into().unwrap()) as usize;
+        raised[offset + 112..offset + 120].copy_from_slice(&1u64.to_be_bytes());
+        assert_eq!(stock_rollback_index(&raised), Some(1), "a stock image set at 1");
+        assert_eq!(stock_rollback_index(&[0; 512]), None, "not an image with a footer");
     }
 }

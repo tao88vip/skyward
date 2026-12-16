@@ -92,11 +92,7 @@ impl Message {
         let count = values.len();
         let mut elements = Vec::with_capacity(element_size * count);
         for value in &values {
-            assert_eq!(
-                value.bytes.len(),
-                element_size,
-                "a structure is its declared size"
-            );
+            assert_eq!(value.bytes.len(), element_size, "a structure is its declared size");
             elements.extend_from_slice(&value.bytes);
         }
         let length = elements.len();
@@ -105,16 +101,12 @@ impl Message {
         let parent = self.framed(at, count, length);
         for (index, value) in values.into_iter().enumerate() {
             for (offset, bytes) in value.children {
-                assert!(
-                    offset + size_of::<u64>() <= element_size,
-                    "an embedded field holds a handle"
-                );
+                assert!(offset + size_of::<u64>() <= element_size, "an embedded field holds a handle");
                 let at = self.keep(bytes);
                 let length = self.held.last().expect("the child is held").len();
                 let handle = self.embedded(at, length, parent, index * element_size + offset);
                 let data = &mut self.held[data_index];
-                data[index * element_size + offset..index * element_size + offset + 8]
-                    .copy_from_slice(&(handle as u64).to_le_bytes());
+                data[index * element_size + offset..index * element_size + offset + 8].copy_from_slice(&(handle as u64).to_le_bytes());
             }
         }
     }
@@ -127,10 +119,7 @@ impl Message {
         let length = self.held.last().expect("the structure is held").len();
         let parent = self.address(at, length, None);
         for (offset, bytes) in value.children {
-            assert!(
-                offset + size_of::<u64>() <= length,
-                "an embedded field holds a handle"
-            );
+            assert!(offset + size_of::<u64>() <= length, "an embedded field holds a handle");
             let at = self.keep(bytes);
             let length = self.held.last().expect("the child is held").len();
             let handle = self.embedded(at, length, parent, offset);
@@ -148,8 +137,7 @@ impl Message {
     }
 
     /// The pair of addresses a run of bytes is written as: the frame, and
-    /// then the bytes it points at.
-    /// The frame and the bytes it names. Answer with the handle of the bytes.
+    /// then the bytes it points at. Answers with the handle of the bytes.
     fn framed(&mut self, at: u64, count: usize, length: usize) -> usize {
         let mut frame = Vec::with_capacity(FRAME_BYTES);
         frame.extend_from_slice(&at.to_le_bytes());
@@ -176,14 +164,11 @@ impl Message {
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
-        self.data
-            .extend_from_slice(&parent.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
+        self.data.extend_from_slice(&parent.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data
-            .extend_from_slice(&(parent.map_or(0, |(parent, _)| parent) as u64).to_le_bytes());
-        self.data
-            .extend_from_slice(&(parent.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(parent, _)| parent) as u64).to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
         which
     }
@@ -217,9 +202,7 @@ impl<'a> Answer<'a> {
     /// Whether the call went through. A service that refused says so first,
     /// and says why in the text that follows.
     pub fn status(&mut self) -> Result<()> {
-        let code = self
-            .i32()
-            .context("read whether the service took the call")?;
+        let code = self.i32().context("read whether the service took the call")?;
         if code == 0 {
             return Ok(());
         }
@@ -230,21 +213,15 @@ impl<'a> Answer<'a> {
     }
 
     pub fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(
-            self.take(4)?.try_into().expect("four bytes"),
-        ))
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
 
     pub fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().expect("four bytes"),
-        ))
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
 
     pub fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().expect("eight bytes"),
-        ))
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
     }
 
     /// A truth value: a byte, padded to four as everything is.
@@ -313,7 +290,7 @@ impl<'a> Answer<'a> {
 
     /// A top-level HIDL string: its 16-byte frame, then UTF-8 and a
     /// terminator.
-    pub fn text(&mut self) -> Result<String> {
+    pub fn hidl_string(&mut self) -> Result<String> {
         let frame = self.pointed()?;
         if frame.len() != FRAME_BYTES {
             bail!("text has a frame of {} bytes", frame.len());
@@ -330,6 +307,20 @@ impl<'a> Answer<'a> {
         Ok(String::from_utf8_lossy(&raw[..size]).into_owned())
     }
 
+    /// Text the far side wrote as its own value rather than as a frame.
+    fn text(&mut self) -> Result<String> {
+        let units = self.i32()?;
+        if units < 0 {
+            bail!("text of length {units} was read where some was expected");
+        }
+        let raw = self.take((units as usize + 1) * 2)?;
+        while !self.at.is_multiple_of(4) && self.at < self.data.len() {
+            self.at += 1;
+        }
+        let utf16: Vec<u16> = raw[..units as usize * 2].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        Ok(String::from_utf16_lossy(&utf16))
+    }
+
     /// The handle of an object in the answering process.
     pub fn object(&mut self) -> Result<Option<u32>> {
         let raw = self.take(OBJECT_BYTES)?;
@@ -341,11 +332,7 @@ impl<'a> Answer<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.at + n;
         if end > self.data.len() {
-            bail!(
-                "the reply holds {} bytes, {n} more were read at {}",
-                self.data.len(),
-                self.at
-            );
+            bail!("the reply holds {} bytes, {n} more were read at {}", self.data.len(), self.at);
         }
         let out = &self.data[self.at..end];
         self.at = end;
@@ -356,11 +343,7 @@ impl<'a> Answer<'a> {
 /// The hardware service serving `interface` as `instance`, or `None` while
 /// nothing has registered it.
 #[cfg(target_os = "android")]
-pub fn find<'a>(
-    binder: &'a crate::driver::Binder,
-    interface: &str,
-    instance: &str,
-) -> Result<Option<crate::driver::Handle<'a>>> {
+pub fn find<'a>(binder: &'a crate::driver::Binder, interface: &str, instance: &str) -> Result<Option<crate::driver::Handle<'a>>> {
     use crate::driver::Handle;
     // The directory the phone's hardware services register with, which is
     // a second one beside the directory the rest of the phone uses, and
@@ -371,16 +354,10 @@ pub fn find<'a>(
     let mut call = Message::call(DIRECTORY);
     call.text(interface);
     call.text(instance);
-    let reply = directory
-        .transact(GET, &call)
-        .with_context(|| format!("look up {interface}/{instance}"))?;
+    let reply = directory.transact(GET, &call).with_context(|| format!("look up {interface}/{instance}"))?;
     let mut read = Answer::new(reply.bytes());
-    read.status()
-        .with_context(|| format!("look up {interface}/{instance}"))?;
-    match read
-        .object()
-        .with_context(|| format!("read what the directory answered for {interface}"))?
-    {
+    read.status().with_context(|| format!("look up {interface}/{instance}"))?;
+    match read.object().with_context(|| format!("read what the directory answered for {interface}"))? {
         Some(handle) => Ok(Some(Handle::hold(reply.binder(), handle)?)),
         None => Ok(None),
     }
@@ -394,21 +371,15 @@ pub fn describes(service: &crate::driver::Handle) -> Result<String> {
     // call on it is named as being on it whatever else the service serves.
     const BASE: &str = "android.hidl.base@1.0::IBase";
     const DESCRIBE: u32 = 256_136_003;
-    let reply = service
-        .transact(DESCRIBE, &Message::call(BASE))
-        .context("ask the service what it serves")?;
+    let reply = service.transact(DESCRIBE, &Message::call(BASE)).context("ask the service what it serves")?;
     let mut read = Answer::new(reply.bytes());
     read.status().context("ask the service what it serves")?;
-    let frame = read
-        .pointed()
-        .context("read the frame of what the service serves")?;
+    let frame = read.pointed().context("read the frame of what the service serves")?;
     if frame.len() < FRAME_BYTES {
         bail!("the service answered a frame of {} bytes", frame.len());
     }
-    let name = read
-        .pointed()
-        .context("read the name of what the service serves")?;
-    Ok(String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name)).into_owned())
+    let name = read.pointed().context("read the name of what the service serves")?;
+    Ok(String::from_utf8_lossy(name.trim_suffix(&[0])).into_owned())
 }
 
 #[cfg(test)]
@@ -427,8 +398,7 @@ mod tests {
                 let length = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
                 let inside_at = u64::from_le_bytes(raw[32..40].try_into().unwrap());
-                let bytes =
-                    unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
+                let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
                 (flags, inside, inside_at, bytes)
             })
@@ -439,11 +409,7 @@ mod tests {
     fn a_call_opens_with_the_interface_name_and_a_terminator() {
         let m = Message::call("a.b@1.0::IC");
         assert_eq!(&m.data[..11], b"a.b@1.0::IC");
-        assert_eq!(
-            m.data.len(),
-            12,
-            "the name, its terminator, and padding to four"
-        );
+        assert_eq!(m.data.len(), 12, "the name, its terminator, and padding to four");
         assert_eq!(m.data[11], 0);
         assert!(m.addresses.is_empty());
     }
@@ -453,16 +419,9 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.u32(7);
         m.u64(1 << 40);
-        assert_eq!(
-            m.data.len(),
-            12 + 4 + 8,
-            "a word is not moved to a boundary of its own"
-        );
+        assert_eq!(m.data.len(), 12 + 4 + 8, "a word is not moved to a boundary of its own");
         assert_eq!(u32::from_le_bytes(m.data[12..16].try_into().unwrap()), 7);
-        assert_eq!(
-            u64::from_le_bytes(m.data[16..24].try_into().unwrap()),
-            1 << 40
-        );
+        assert_eq!(u64::from_le_bytes(m.data[16..24].try_into().unwrap()), 1 << 40);
     }
 
     #[test]
@@ -473,20 +432,12 @@ mod tests {
         assert_eq!(parts.len(), 2, "the frame, then the bytes");
         assert_eq!(parts[0].0, 0, "the frame points inside nothing");
         assert_eq!(parts[0].3.len(), FRAME_BYTES);
-        assert_eq!(
-            u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()),
-            3,
-            "how many bytes there are"
-        );
+        assert_eq!(u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()), 3, "how many bytes there are");
         assert_eq!(parts[1].0, INSIDE_ANOTHER, "the bytes sit inside the frame");
         assert_eq!(parts[1].1, 0, "inside the first address of the call");
         assert_eq!(parts[1].2, 0);
         assert_eq!(parts[1].3, vec![1, 2, 3]);
-        assert_eq!(
-            m.pointed,
-            FRAME_BYTES as u64 + WORD,
-            "both rounded up to a word"
-        );
+        assert_eq!(m.pointed, FRAME_BYTES as u64 + WORD, "both rounded up to a word");
     }
 
     #[test]
@@ -494,11 +445,7 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.text("default");
         let parts = written(&m);
-        assert_eq!(
-            u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()),
-            7,
-            "the terminator is not counted"
-        );
+        assert_eq!(u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()), 7, "the terminator is not counted");
         assert_eq!(parts[1].3, b"default\0", "but it is carried");
     }
 
@@ -525,14 +472,8 @@ mod tests {
         m.structures(
             48,
             vec![
-                EmbeddedStruct {
-                    bytes: first,
-                    children: vec![(24, b"abc".to_vec())],
-                },
-                EmbeddedStruct {
-                    bytes: second,
-                    children: Vec::new(),
-                },
+                EmbeddedStruct { bytes: first, children: vec![(24, b"abc".to_vec())] },
+                EmbeddedStruct { bytes: second, children: Vec::new() },
             ],
         );
         let parts = written(&m);
@@ -540,15 +481,9 @@ mod tests {
         assert_eq!(parts[1].1, 0, "the elements are held by the frame");
         assert_eq!(parts[2].0, INSIDE_ANOTHER);
         assert_eq!(parts[2].1, 1, "the child is held by the elements");
-        assert_eq!(
-            parts[2].2, 24,
-            "the child's handle sits in the first vector field"
-        );
+        assert_eq!(parts[2].2, 24, "the child's handle sits in the first vector field");
         assert_eq!(parts[2].3, b"abc");
-        assert_eq!(
-            u64::from_le_bytes(parts[1].3[24..32].try_into().unwrap()),
-            2
-        );
+        assert_eq!(u64::from_le_bytes(parts[1].3[24..32].try_into().unwrap()), 2);
     }
 
     #[test]
@@ -570,11 +505,7 @@ mod tests {
         let mut read = Answer::new(&[1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0]);
         assert!(read.bool().unwrap());
         assert!(!read.bool().unwrap());
-        assert_eq!(
-            read.i32().unwrap(),
-            7,
-            "what follows it starts four bytes on"
-        );
+        assert_eq!(read.i32().unwrap(), 7, "what follows it starts four bytes on");
         assert!(Answer::new(&[1, 0]).bool().is_err());
     }
 }

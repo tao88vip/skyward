@@ -13,12 +13,7 @@ pub const NAME_BYTES: usize = 16;
 /// kernel knows it by. Every file whose directory names that key can be
 /// read from then on.
 #[cfg(target_os = "android")]
-pub fn add_key(
-    mount: &Path,
-    raw: &[u8],
-    wrapped: bool,
-    recorded: Option<&[u8]>,
-) -> Result<[u8; NAME_BYTES]> {
+pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, recorded: Option<&[u8]>) -> Result<[u8; NAME_BYTES]> {
     use std::os::fd::AsRawFd;
     /// The request's fixed part, before the key itself.
     const HEADER_BYTES: usize = 80;
@@ -50,8 +45,7 @@ pub fn add_key(
     arg[HEADER_BYTES..].copy_from_slice(raw);
     let dir = std::fs::File::open(mount).with_context(|| format!("open {}", mount.display()))?;
     if unsafe { libc::ioctl(dir.as_raw_fd(), ADD_KEY as libc::Ioctl, arg.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("let a key into {}", mount.display()));
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("let a key into {}", mount.display()));
     }
     let mut name = [0u8; NAME_BYTES];
     name.copy_from_slice(&arg[8..8 + NAME_BYTES]);
@@ -77,16 +71,12 @@ pub fn unlocked(dir: &Path) -> Result<bool> {
     let folder = std::fs::File::open(dir).with_context(|| format!("open {}", dir.display()))?;
     let mut policy = [0u8; 8 + POLICY_BYTES];
     policy[..8].copy_from_slice(&(POLICY_BYTES as u64).to_ne_bytes());
-    if unsafe {
-        libc::ioctl(
-            folder.as_raw_fd(),
-            GET_POLICY as libc::Ioctl,
-            policy.as_mut_ptr(),
-        )
-    } != 0
-    {
+    if unsafe { libc::ioctl(folder.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) } != 0 {
         let e = std::io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ENODATA) {
+        // The folder is not encrypted, or its filesystem was made without
+        // the means to encrypt any, as one that holds a partition the
+        // phone keeps plain may be.
+        if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
             return Ok(true);
         }
         return Err(e).with_context(|| format!("read how {} is encrypted", dir.display()));
@@ -101,21 +91,10 @@ pub fn unlocked(dir: &Path) -> Result<bool> {
             status[..4].copy_from_slice(&BY_IDENTIFIER.to_ne_bytes());
             status[8..8 + NAME_BYTES].copy_from_slice(&policy[16..16 + NAME_BYTES]);
         }
-        other => bail!(
-            "{} is encrypted under a policy of version {other}, which is not known here",
-            dir.display()
-        ),
+        other => bail!("{} is encrypted under a policy of version {other}, which is not known here", dir.display()),
     }
-    if unsafe {
-        libc::ioctl(
-            folder.as_raw_fd(),
-            GET_KEY_STATUS as libc::Ioctl,
-            status.as_mut_ptr(),
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("ask whether the key for {} is in", dir.display()));
+    if unsafe { libc::ioctl(folder.as_raw_fd(), GET_KEY_STATUS as libc::Ioctl, status.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("ask whether the key for {} is in", dir.display()));
     }
     Ok(u32::from_ne_bytes(status[64..68].try_into().expect("four bytes")) == PRESENT)
 }
@@ -131,16 +110,9 @@ pub fn policy_ref(dir: &Path) -> Result<Option<Vec<u8>>> {
     let folder = std::fs::File::open(dir).with_context(|| format!("open {}", dir.display()))?;
     let mut policy = [0u8; 8 + POLICY_BYTES];
     policy[..8].copy_from_slice(&(POLICY_BYTES as u64).to_ne_bytes());
-    if unsafe {
-        libc::ioctl(
-            folder.as_raw_fd(),
-            GET_POLICY as libc::Ioctl,
-            policy.as_mut_ptr(),
-        )
-    } != 0
-    {
+    if unsafe { libc::ioctl(folder.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) } != 0 {
         let e = std::io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ENODATA) {
+        if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
             return Ok(None);
         }
         return Err(e).with_context(|| format!("read how {} is encrypted", dir.display()));
@@ -148,10 +120,7 @@ pub fn policy_ref(dir: &Path) -> Result<Option<Vec<u8>>> {
     match policy[8] {
         0 => Ok(Some(policy[12..20].to_vec())),
         2 => Ok(Some(policy[16..32].to_vec())),
-        other => bail!(
-            "{} is encrypted under a policy of version {other}, which is not known here",
-            dir.display()
-        ),
+        other => bail!("{} is encrypted under a policy of version {other}, which is not known here", dir.display()),
     }
 }
 
@@ -163,9 +132,7 @@ pub fn hardware_wrapped(mode: &str) -> bool {
 
 /// The fscrypt policy version a phone's mode string names.
 pub fn policy_version(mode: &str) -> u32 {
-    mode.split(['+', ':'])
-        .find_map(|part| part.strip_prefix('v').and_then(|n| n.parse().ok()))
-        .unwrap_or(2)
+    mode.split(['+', ':']).find_map(|part| part.strip_prefix('v').and_then(|n| n.parse().ok())).unwrap_or(2)
 }
 
 /// The 8-byte descriptor Android's v1 policies use for `raw`: the first
@@ -182,10 +149,7 @@ pub fn recorded_name(path: &Path) -> Result<Vec<u8>> {
     let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     match raw.len() {
         8 | NAME_BYTES => Ok(raw),
-        n => bail!(
-            "{} holds {n} bytes, and a key's name is 8 or {NAME_BYTES}",
-            path.display()
-        ),
+        n => bail!("{} holds {n} bytes, and a key's name is 8 or {NAME_BYTES}", path.display()),
     }
 }
 
@@ -195,13 +159,9 @@ mod tests {
 
     #[test]
     fn a_phone_says_whether_the_hardware_holds_the_keys() {
-        assert!(hardware_wrapped(
-            "aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0"
-        ));
+        assert!(hardware_wrapped("aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0"));
         assert!(!hardware_wrapped("aes-256-xts:aes-256-cts:v2"));
-        assert!(!hardware_wrapped(
-            "aes-256-xts:aes-256-cts:v2+wrappedkey_v1"
-        ));
+        assert!(!hardware_wrapped("aes-256-xts:aes-256-cts:v2+wrappedkey_v1"));
         assert_eq!(policy_version("ice:aes-256-cts:v1+wrappedkey_v0"), 1);
         assert_eq!(policy_version("aes-256-xts:aes-256-cts:v2"), 2);
     }
@@ -217,7 +177,7 @@ mod tests {
         std::fs::write(&descriptor, [8u8; 8]).unwrap();
         assert_eq!(recorded_name(&descriptor).unwrap(), [8u8; 8]);
         let short = dir.join("short");
-        std::fs::write(&short, vec![7u8; NAME_BYTES - 1]).unwrap();
+        std::fs::write(&short, [7u8; NAME_BYTES - 1]).unwrap();
         assert!(recorded_name(&short).is_err());
     }
 }

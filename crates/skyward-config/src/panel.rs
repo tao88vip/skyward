@@ -38,17 +38,11 @@ mod tests {
 
     #[test]
     fn keeps_an_existing_device_tree_name_first() {
-        assert_eq!(
-            node_candidates("qcom,mdss_dsi_m1_42_02_0a_dsc_cmd"),
-            ["qcom,mdss_dsi_m1_42_02_0a_dsc_cmd"]
-        );
+        assert_eq!(node_candidates("qcom,mdss_dsi_m1_42_02_0a_dsc_cmd"), ["qcom,mdss_dsi_m1_42_02_0a_dsc_cmd"]);
     }
 
     #[test]
     fn strips_display_without_inventing_a_qualcomm_prefix() {
-        assert_eq!(
-            node_candidates("other_panel_display"),
-            ["other_panel_display", "other_panel"]
-        );
+        assert_eq!(node_candidates("other_panel_display"), ["other_panel_display", "other_panel"]);
     }
 }

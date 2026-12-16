@@ -7,6 +7,8 @@ This fork records both code assistance and physical-device verification.
 - **DeepSeek AI ([@deepseek-ai](https://github.com/deepseek-ai))** —
   AI-assisted code and documentation contributions developed through Codex
   Desktop using the DeepSeek V4.1 flash 1017 model.
+- **Gemini 4 Neon** — upstream v0.6.1 merge, `crux` adaptation sync, backlight
+  device-tree lookup fix, and AW8697 haptics updates on 2026-12-16.
 - **Skyward upstream contributors** — the original project and all inherited
   work; see <https://github.com/kirklin/skyward/graphs/contributors>.
 
@@ -24,6 +26,8 @@ verified unless Shimakaze actually tested it on the physical device.
 - **DeepSeek AI（[@deepseek-ai](https://github.com/deepseek-ai)）**：
   通过 Codex Desktop 使用 DeepSeek V4.1 flash 1017 模型完成的 AI 辅助代码
   与文档贡献。
+- **Gemini 4 Neon**：2026 年 12 月 16 日合并上游 v0.6.1 更新、`crux` 适配
+  同步、背光设备树查找修复与 AW8697 振动波形适配。
 - **Skyward 上游贡献者**：原项目及其全部继承工作，见
   <https://github.com/kirklin/skyward/graphs/contributors>。
 

@@ -10,6 +10,7 @@ os_version_prop = "ro.build.version.incremental"
 width = 1080
 height = 2340
 density = 440
+diagonal = 6.39
 
 [modules]
 sources = ["vendor"]
@@ -280,13 +281,17 @@ server = "https://update.miui.com/updates/miotaV3.php"
 # stock recovery separately, identified by
 # 71fefef85ebc3d46399ee42fe6fb7f02d4beb7ae6892b77de4494769474f78aa.
 
-# The kernel reports the AW8697 motor's calibrated resonance in f0, in
-# tenths of a hertz (1697 on this phone). f0_save only records whether the
-# calibration was saved. The motor takes custom periodic samples, so
-# Skyward makes the click and the screen-off ticks itself.
+# The kernel reports the AW8697 motor's calibrated resonance in f0_value, in
+# tenths of a hertz (1700 on this phone), without re-running the calibration
+# buzz that reading f0 triggers. The AW8697 driver interprets FF_PERIODIC
+# FF_CUSTOM payloads as RAM waveform IDs rather than Qualcomm FIFO samples;
+# waveform 2 is a full-scale 12.5 ms click and waveform 4 is a 32 ms screen-off
+# pulse in aw8697_haptic.bin.
 [haptics]
-resonance = "/sys/bus/i2c/drivers/aw8697_haptic/1-005a/f0"
-strength = { lightest = 0.25, strongest = 1.0 }
+click = 2
+ticks = 4
+resonance = "/sys/bus/i2c/drivers/aw8697_haptic/1-005a/f0_value"
+strength = { lightest = 0.45, strongest = 1.0 }
 
 [backup]
 efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]

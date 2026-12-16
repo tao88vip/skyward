@@ -19,10 +19,7 @@ pub struct BootImage {
 
 fn section(bytes: &[u8], at: usize, len: u32, what: &str) -> Result<Vec<u8>> {
     let end = at + len as usize;
-    bytes
-        .get(at..end)
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| anyhow!("{what} runs past the end of the image"))
+    bytes.get(at..end).map(<[u8]>::to_vec).ok_or_else(|| anyhow!("{what} runs past the end of the image"))
 }
 
 impl BootImage {
@@ -35,40 +32,17 @@ impl BootImage {
     /// whatever fills the partition after it.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let header = Header::parse(&mut Cursor::new(bytes)).context("header")?;
-        ensure!(
-            header.page_size() > 0,
-            "the boot image names a page size of zero"
-        );
-        let kernel = section(
-            bytes,
-            header.kernel_position(),
-            header.kernel_size(),
-            "kernel",
-        )?;
-        let ramdisk = section(
-            bytes,
-            header.ramdisk_position(),
-            header.ramdisk_size(),
-            "ramdisk",
-        )?;
+        ensure!(header.page_size() > 0, "the boot image names a page size of zero");
+        let kernel = section(bytes, header.kernel_position(), header.kernel_size(), "kernel")?;
+        let ramdisk = section(bytes, header.ramdisk_position(), header.ramdisk_size(), "ramdisk")?;
         let tail = match &header {
             Header::V0(h) => {
                 let start = h.second_bootloader_position();
-                section(
-                    bytes,
-                    start,
-                    u32::try_from(image_end(h)? - start)?,
-                    "sections after the ramdisk",
-                )?
+                section(bytes, start, u32::try_from(image_end(h)? - start)?, "sections after the ramdisk")?
             }
             Header::V3(_) => Vec::new(),
         };
-        Ok(BootImage {
-            header,
-            kernel,
-            ramdisk,
-            tail,
-        })
+        Ok(BootImage { header, kernel, ramdisk, tail })
     }
 
     /// The image with sizes taken from its parts, in the same header version
@@ -85,12 +59,7 @@ impl BootImage {
                 let recovery_dtbo_offset = h.recovery_dtbo_position() as u64;
                 match &mut h.versioned {
                     HeaderV0Versioned::V0 => {}
-                    HeaderV0Versioned::V1 {
-                        recovery_dtbo_addr, ..
-                    }
-                    | HeaderV0Versioned::V2 {
-                        recovery_dtbo_addr, ..
-                    } => {
+                    HeaderV0Versioned::V1 { recovery_dtbo_addr, .. } | HeaderV0Versioned::V2 { recovery_dtbo_addr, .. } => {
                         *recovery_dtbo_addr = recovery_dtbo_offset;
                     }
                 }
@@ -121,12 +90,7 @@ impl BootImage {
         pad(&mut out, page);
         out.extend_from_slice(&self.tail);
         if let Header::V0(h) = &header {
-            ensure!(
-                out.len() == image_end(h)?,
-                "the image is {} bytes, where its header describes {}",
-                out.len(),
-                image_end(h)?
-            );
+            ensure!(out.len() == image_end(h)?, "the image is {} bytes, where its header describes {}", out.len(), image_end(h)?);
         }
         Ok(out)
     }
@@ -144,9 +108,7 @@ fn boot_id(kernel: &[u8], ramdisk: &[u8], tail: &[u8], header: &HeaderV0) -> Res
     ensure!(page > 0, "the boot image names a page size of zero");
     let aligned = |size: usize| size.div_ceil(page) * page;
     let take = |at: usize, size: u32| {
-        tail.get(at..at + size as usize).with_context(|| {
-            format!("{size} bytes at {at} run past the sections after the ramdisk")
-        })
+        tail.get(at..at + size as usize).with_context(|| format!("{size} bytes at {at} run past the sections after the ramdisk"))
     };
 
     let second_size = header.second_bootloader_size;
@@ -154,17 +116,11 @@ fn boot_id(kernel: &[u8], ramdisk: &[u8], tail: &[u8], header: &HeaderV0) -> Res
     let dtbo_at = aligned(second_size as usize);
     let (dtbo, dtb_at, dtb_size) = match header.versioned {
         HeaderV0Versioned::V0 => (&[][..], dtbo_at, 0),
-        HeaderV0Versioned::V1 {
-            recovery_dtbo_size, ..
-        } => {
+        HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => {
             let dtbo = take(dtbo_at, recovery_dtbo_size)?;
             (dtbo, dtbo_at + aligned(recovery_dtbo_size as usize), 0)
         }
-        HeaderV0Versioned::V2 {
-            recovery_dtbo_size,
-            dtb_size,
-            ..
-        } => {
+        HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => {
             let dtbo = take(dtbo_at, recovery_dtbo_size)?;
             let dtb_at = dtbo_at + aligned(recovery_dtbo_size as usize);
             (dtbo, dtb_at, dtb_size)
@@ -201,14 +157,10 @@ fn image_end(header: &HeaderV0) -> Result<usize> {
     let recovery_dtbo = header.recovery_dtbo_position();
     Ok(match header.versioned {
         HeaderV0Versioned::V0 => recovery_dtbo,
-        HeaderV0Versioned::V1 {
-            recovery_dtbo_size, ..
-        } => recovery_dtbo + aligned(recovery_dtbo_size as usize),
-        HeaderV0Versioned::V2 {
-            recovery_dtbo_size,
-            dtb_size,
-            ..
-        } => recovery_dtbo + aligned(recovery_dtbo_size as usize) + aligned(dtb_size as usize),
+        HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => recovery_dtbo + aligned(recovery_dtbo_size as usize),
+        HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => {
+            recovery_dtbo + aligned(recovery_dtbo_size as usize) + aligned(dtb_size as usize)
+        }
     })
 }
 
@@ -223,8 +175,7 @@ mod tests {
         let second = b"second";
         let recovery_dtbo = b"recovery dtbo";
         let aligned = |size: usize| size.div_ceil(page) * page;
-        let recovery_dtbo_offset =
-            page + aligned(kernel.len()) + aligned(ramdisk.len()) + aligned(second.len());
+        let recovery_dtbo_offset = page + aligned(kernel.len()) + aligned(ramdisk.len()) + aligned(second.len());
         let mut digest = Sha1::new();
         for part in [kernel, ramdisk, second, recovery_dtbo] {
             digest.update(part);
@@ -276,11 +227,7 @@ mod tests {
         let made = image.to_bytes().unwrap();
         assert_eq!(&made[..576], &original[..576], "the header before its id");
         assert_eq!(&made[576..596], &original[576..596], "the id");
-        assert_eq!(
-            &made[608..],
-            &original[608..],
-            "the header after its id and all sections"
-        );
+        assert_eq!(&made[608..], &original[608..], "the header after its id and all sections");
     }
 
     #[test]
@@ -293,16 +240,9 @@ mod tests {
         assert_eq!(back.ramdisk, image.ramdisk);
         assert_eq!(back.tail, image.tail);
         assert_eq!(back.header.header_version(), 1);
-        assert_eq!(made.len() % 4096, 0);
-        let Header::V0(header) = &back.header else {
-            panic!("version 1")
-        };
-        let HeaderV0Versioned::V1 {
-            recovery_dtbo_addr, ..
-        } = header.versioned
-        else {
-            panic!("version 1")
-        };
+        assert!(made.len().is_multiple_of(4096));
+        let Header::V0(header) = &back.header else { panic!("version 1") };
+        let HeaderV0Versioned::V1 { recovery_dtbo_addr, .. } = header.versioned else { panic!("version 1") };
         assert_eq!(recovery_dtbo_addr as usize, header.recovery_dtbo_position());
     }
 }

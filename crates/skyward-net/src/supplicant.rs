@@ -23,33 +23,6 @@ pub enum Security {
 }
 
 impl Security {
-    /// The name a saved network keeps for this protection.
-    pub fn tag(self) -> &'static str {
-        match self {
-            Security::Open => "open",
-            Security::Owe => "owe",
-            Security::Wep => "wep",
-            Security::Psk => "psk",
-            Security::Sae => "sae",
-            Security::PskSae => "psk_sae",
-            Security::Enterprise => "enterprise",
-        }
-    }
-
-    /// The protection saved under `tag`.
-    pub fn from_tag(tag: &str) -> Option<Security> {
-        Some(match tag {
-            "open" => Security::Open,
-            "owe" => Security::Owe,
-            "wep" => Security::Wep,
-            "psk" => Security::Psk,
-            "sae" => Security::Sae,
-            "psk_sae" => Security::PskSae,
-            "enterprise" => Security::Enterprise,
-            _ => return None,
-        })
-    }
-
     /// What the flags of a scan result say, such as
     /// `[WPA-PSK-CCMP][WPA2-PSK-CCMP][ESS]`: each bracket a protocol
     /// written as its name, its key managements joined by `+`, then its
@@ -97,6 +70,23 @@ pub struct Bss {
     /// The network's name as the access point sends it, which need not be
     /// UTF-8; empty for one that does not say it.
     pub ssid: Vec<u8>,
+}
+
+/// What starts a scan. A network that hides its name answers only a scan
+/// that names it, so each of `named` is asked for by name, in hex, after a
+/// name of no bytes, which asks every network as a scan with no names does.
+/// It comes first because the supplicant cuts a list the driver has no room
+/// for short from its end.
+pub fn scan_command(named: &[Vec<u8>]) -> String {
+    if named.is_empty() {
+        return "SCAN".into();
+    }
+    let mut command = String::from("SCAN ssid ");
+    for ssid in named {
+        command.push_str(" ssid ");
+        command.push_str(&hex::encode(ssid));
+    }
+    command
 }
 
 /// Which fields of an access point [`bss_command`] asks for, and that a
@@ -169,12 +159,6 @@ pub fn unescape(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Bytes as hex digits, the way a value the supplicant takes as it is,
-/// with nothing to escape, is written.
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// What sets up a network with id `id` to join it: its name, how it is
 /// protected and its password. The name and a WPA3 password go as hex,
 /// which takes any byte; a WPA2 password goes in quotes, which the
@@ -183,7 +167,7 @@ pub fn hex(bytes: &[u8]) -> String {
 /// for by name.
 pub fn network_commands(id: u32, ssid: &[u8], security: Security, password: &str, hidden: bool) -> Result<Vec<String>> {
     let set = |name: &str, value: String| format!("SET_NETWORK {id} {name} {value}");
-    let mut commands = vec![set("ssid", hex(ssid))];
+    let mut commands = vec![set("ssid", hex::encode(ssid))];
     if hidden {
         commands.push(set("scan_ssid", "1".into()));
     }
@@ -205,13 +189,13 @@ pub fn network_commands(id: u32, ssid: &[u8], security: Security, password: &str
         Security::Sae => {
             ensure!(!password.is_empty(), "a WPA3 password is not empty");
             commands.push(set("key_mgmt", "SAE".into()));
-            commands.push(set("sae_password", hex(password.as_bytes())));
+            commands.push(set("sae_password", hex::encode(password)));
             commands.push(set("ieee80211w", "2".into()));
         }
         Security::PskSae => {
             commands.push(set("key_mgmt", "WPA-PSK WPA-PSK-SHA256 SAE".into()));
             commands.push(set("psk", psk()?));
-            commands.push(set("sae_password", hex(password.as_bytes())));
+            commands.push(set("sae_password", hex::encode(password)));
             commands.push(set("ieee80211w", "1".into()));
         }
         Security::Wep | Security::Enterprise => bail!("the recovery does not join a network protected so"),
@@ -396,17 +380,6 @@ mod tests {
         }
         assert!(Security::PskSae.password() && !Security::Owe.password() && !Security::Open.password());
         assert!(!Security::Wep.joinable() && !Security::Enterprise.joinable() && Security::Sae.joinable());
-        for security in [
-            Security::Open,
-            Security::Owe,
-            Security::Wep,
-            Security::Psk,
-            Security::Sae,
-            Security::PskSae,
-            Security::Enterprise,
-        ] {
-            assert_eq!(Security::from_tag(security.tag()), Some(security));
-        }
     }
 
     /// Two access points as the 13 Ultra's supplicant listed them, the
@@ -428,13 +401,19 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_asks_by_name_for_the_networks_that_hide_theirs() {
+        assert_eq!(scan_command(&[]), "SCAN");
+        assert_eq!(scan_command(&[b"Attic".to_vec()]), "SCAN ssid  ssid 4174746963", "every network first, as a name of no bytes");
+        assert_eq!(scan_command(&[b"Attic".to_vec(), "客厅".as_bytes().to_vec()]), "SCAN ssid  ssid 4174746963 ssid e5aea2e58e85");
+    }
+
+    #[test]
     fn names_are_read_back_as_the_supplicant_escapes_them() {
         assert_eq!(unescape("plain").unwrap(), b"plain");
         assert_eq!(unescape(r#"a\"b\\c\td\e"#).unwrap(), b"a\"b\\c\td\x1b");
         assert_eq!(unescape(r"\x00\xff").unwrap(), [0, 255]);
         assert!(unescape(r"\x4").is_err());
         assert!(unescape(r"\q").is_err());
-        assert_eq!(hex(b"ab\x00"), "616200");
     }
 
     #[test]

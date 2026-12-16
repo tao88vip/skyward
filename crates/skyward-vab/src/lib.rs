@@ -10,9 +10,9 @@ mod partitions;
 pub mod snapshots;
 
 pub use partitions::{
-    check_merge, map_slot, map_whole, mount_one, mount_partitions, mount_point, mounted_partitions, release_partitions, slot_bases,
-    slot_sizes, snapshots_mapped, start_merge, unmap_slot, unmap_whole, unmount_one, unmount_partitions, Mounted, Mounts, SlotMaps,
-    Whole,
+    can_remake, check_merge, map_slot, map_whole, mount_one, mount_partitions, mount_point, mounted_partitions, release_partitions,
+    remake, settle, slot_bases, slot_names, slot_rooms, slot_sizes, snapshots_mapped, start_merge, unmap_slot, unmap_whole, unmount_one,
+    unmount_partitions, Mounted, Mounts, Remade, SlotMaps, Whole,
 };
 pub use snapshots::Merge;
 
@@ -267,8 +267,6 @@ pub fn snapshot_state() -> Result<SnapshotState> {
     snapshot_state_for(current_slot()?)
 }
 
-/// Virtual A/B update state for a phone that may or may not have slots.
-/// Phones without slots have no virtual A/B snapshots to read.
 fn snapshot_state_for(slot: Option<Slot>) -> Result<SnapshotState> {
     if slot.is_none() {
         return Ok(SnapshotState::None);
@@ -416,15 +414,6 @@ mod tests {
         assert_eq!(Slot::from_suffix("_c"), None);
     }
 
-    #[test]
-    fn a_non_ab_phone_has_no_virtual_snapshot_state() {
-        assert_eq!(
-            snapshot_state_for(None).unwrap(),
-            SnapshotState::None,
-            "there are no virtual A/B snapshots to read"
-        );
-    }
-
     fn encoded(state: UpdateState) -> Vec<u8> {
         UpdateStatus { state: state as i32, ..UpdateStatus::default() }.encode_to_vec()
     }
@@ -521,5 +510,10 @@ mod tests {
         assert_eq!(update(UpdateState::Unverified, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::Unconfirmed));
         assert_eq!(update(UpdateState::Merging, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::Merging));
         assert_eq!(update(UpdateState::MergeFailed, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::MergeFailed));
+    }
+
+    #[test]
+    fn a_non_ab_phone_has_no_virtual_snapshot_state() {
+        assert_eq!(snapshot_state_for(None).unwrap(), SnapshotState::None);
     }
 }

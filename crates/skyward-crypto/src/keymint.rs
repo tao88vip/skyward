@@ -150,10 +150,7 @@ fn hardware_parameter(tag: i32, arm: u32, value: u64, blob: &[u8]) -> EmbeddedSt
     bytes[PARAM_UNION..PARAM_UNION + 4].copy_from_slice(&arm.to_le_bytes());
     bytes[PARAM_UNION_VALUE..PARAM_UNION_VALUE + 8].copy_from_slice(&value.to_le_bytes());
     bytes[PARAM_BLOB + 8..PARAM_BLOB + 12].copy_from_slice(&(blob.len() as u32).to_le_bytes());
-    EmbeddedStruct {
-        bytes,
-        children: vec![(PARAM_BLOB, blob.to_vec())],
-    }
+    EmbeddedStruct { bytes, children: vec![(PARAM_BLOB, blob.to_vec())] }
 }
 
 fn hardware_integer(tag: i32, arm: u32, value: u64) -> EmbeddedStruct {
@@ -195,17 +192,11 @@ fn hardware_note(note: Option<&Token>) -> EmbeddedStruct {
         None => &[],
     };
     bytes[48..52].copy_from_slice(&(mac.len() as u32).to_le_bytes());
-    EmbeddedStruct {
-        bytes,
-        children: vec![(40, mac.to_vec())],
-    }
+    EmbeddedStruct { bytes, children: vec![(40, mac.to_vec())] }
 }
 
 fn empty_verification() -> EmbeddedStruct {
-    EmbeddedStruct {
-        bytes: vec![0u8; VERIFICATION_TOKEN_BYTES],
-        children: vec![(16, Vec::new()), (40, Vec::new())],
-    }
+    EmbeddedStruct { bytes: vec![0u8; VERIFICATION_TOKEN_BYTES], children: vec![(16, Vec::new()), (40, Vec::new())] }
 }
 
 /// What the phone says about its key hardware.
@@ -228,25 +219,21 @@ pub struct KeyMint<'a> {
 
 impl<'a> KeyMint<'a> {
     /// Reach the running key service, preferring the newer AIDL KeyMint and
-    /// taking Android 11's HIDL Keymaster 4.0 where that is what the phone
-    /// has.
-    pub fn open(binder: &'a Binder, hardware: &'a Binder) -> Result<KeyMint<'a>> {
+    /// taking Android 11's HIDL Keymaster 4.0 where `hardware` is available
+    /// and that is what the phone has.
+    pub fn open(binder: &'a Binder, hardware: Option<&'a Binder>) -> Result<KeyMint<'a>> {
         // The running Android system may number its service directory
         // differently from the recovery's. A failed AIDL look-up therefore
-        // falls through to the HIDL service this phone actually has.
+        // falls through to the HIDL service when hwbinder is present.
         if let Ok(Some(device)) = service::find(binder, SERVICE) {
-            return Ok(KeyMint {
-                backend: Backend::KeyMint(device),
-            });
+            return Ok(KeyMint { backend: Backend::KeyMint(device) });
         }
-        if let Some(device) = hidl::find(hardware, KEYMASTER, KEYMASTER_INSTANCE)? {
-            return Ok(KeyMint {
-                backend: Backend::Keymaster(device),
-            });
+        if let Some(hardware) = hardware
+            && let Some(device) = hidl::find(hardware, KEYMASTER, KEYMASTER_INSTANCE)?
+        {
+            return Ok(KeyMint { backend: Backend::Keymaster(device) });
         }
-        bail!(
-            "neither {SERVICE} nor {KEYMASTER}/{KEYMASTER_INSTANCE} is running; the phone's key service has to be started first"
-        )
+        bail!("neither {SERVICE} nor {KEYMASTER}/{KEYMASTER_INSTANCE} is running; the phone's key service has to be started first")
     }
 
     fn keymint(&self) -> Option<&Handle<'a>> {
@@ -264,50 +251,31 @@ impl<'a> KeyMint<'a> {
     }
 
     fn aidl(&self) -> Result<&Handle<'a>> {
-        self.keymint()
-            .context("this operation is only available on AIDL KeyMint")
+        self.keymint().context("this operation is only available on AIDL KeyMint")
     }
 
     fn legacy(&self) -> Result<&Handle<'a>> {
-        self.keymaster()
-            .context("this operation needs the older Keymaster service")
+        self.keymaster().context("this operation needs the older Keymaster service")
     }
 
-    /// Reach the running key service, or say that none is.
+    /// Reach the running AIDL key service, or say that none is.
     pub fn open_aidl(binder: &'a Binder) -> Result<KeyMint<'a>> {
-        let device = service::find(binder, SERVICE)?.with_context(|| {
-            format!("{SERVICE} is not running; the phone's key service has to be started first")
-        })?;
-        Ok(KeyMint {
-            backend: Backend::KeyMint(device),
-        })
+        let device = service::find(binder, SERVICE)?
+            .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
+        Ok(KeyMint { backend: Backend::KeyMint(device) })
     }
 
     pub fn hardware(&self) -> Result<Hardware> {
         if let Some(device) = self.keymaster() {
-            let reply = device
-                .transact(KM_GET_HARDWARE_INFO, &Message::call(KEYMASTER))
-                .context("ask the key service about itself")?;
+            let reply = device.transact(KM_GET_HARDWARE_INFO, &Message::call(KEYMASTER)).context("ask the key service about itself")?;
             let mut read = Answer::new(reply.bytes());
             read.status().context("ask the key service about itself")?;
-            let level = read
-                .i32()
-                .context("read the key hardware's security level")?;
-            let name = read.text().with_context(|| {
-                format!("read the key hardware's name from {:02x?}", reply.bytes())
-            })?;
-            let author = read.text().context("read the key hardware's author")?;
-            return Ok(Hardware {
-                version: 4,
-                security_level: level,
-                name,
-                author,
-            });
+            let level = read.i32().context("read the key hardware's security level")?;
+            let name = read.hidl_string().with_context(|| format!("read the key hardware's name from {:02x?}", reply.bytes()))?;
+            let author = read.hidl_string().context("read the key hardware's author")?;
+            return Ok(Hardware { version: 4, security_level: level, name, author });
         }
-        let device = self.aidl()?;
-        let reply = device
-            .transact(GET_HARDWARE_INFO, &Parcel::call(DEVICE))
-            .context("ask the key service about itself")?;
+        let reply = self.aidl()?.transact(GET_HARDWARE_INFO, &Parcel::call(DEVICE)).context("ask the key service about itself")?;
         let mut read = reply.read();
         status::ok(&mut read).context("ask the key service about itself")?;
         let end = read.structure()?;
@@ -329,9 +297,7 @@ impl<'a> KeyMint<'a> {
         if self.keymaster().is_some() {
             return match self.keymaster_export(key) {
                 Err(e) if keymaster_refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
-                    let renewed = self
-                        .keymaster_upgrade(key, Vec::new())
-                        .context("renew the storage key for the firmware running now")?;
+                    let renewed = self.keymaster_upgrade(key, Vec::new()).context("renew the storage key for the firmware running now")?;
                     self.keymaster_export(&renewed)
                 }
                 exported => exported,
@@ -343,9 +309,7 @@ impl<'a> KeyMint<'a> {
                 // firmware running now, as Android's keystore2 renews one
                 // for vold, and the one on disk is left as it is. A storage
                 // key is bound to nothing that has to be given again.
-                let renewed = self
-                    .upgrade(key, |call| call.i32(0))
-                    .context("renew the storage key for the firmware running now")?;
+                let renewed = self.upgrade(key, |call| call.i32(0)).context("renew the storage key for the firmware running now")?;
                 self.convert(&renewed)
             }
             converted => converted,
@@ -355,10 +319,7 @@ impl<'a> KeyMint<'a> {
     fn convert(&self, key: &[u8]) -> Result<Vec<u8>> {
         let mut call = Parcel::call(DEVICE);
         call.blob(key);
-        let reply = self
-            .aidl()?
-            .transact(CONVERT_STORAGE_KEY, &call)
-            .context("make a storage key for this start")?;
+        let reply = self.aidl()?.transact(CONVERT_STORAGE_KEY, &call).context("make a storage key for this start")?;
         let mut read = reply.read();
         status::ok(&mut read).context("make a storage key for this start")?;
         read.blob().context("read the storage key")
@@ -374,17 +335,13 @@ impl<'a> KeyMint<'a> {
         call.blob(key_blob);
         call.blob(app_id);
         call.blob(&[]);
-        let reply = self
-            .aidl()?
-            .transact(GET_KEY_CHARACTERISTICS, &call)
-            .context("ask what the key may be used for")?;
+        let reply = self.aidl()?.transact(GET_KEY_CHARACTERISTICS, &call).context("ask what the key may be used for")?;
         let mut read = reply.read();
         status::ok(&mut read).context("ask what the key may be used for")?;
         let mut out = Vec::new();
         for _ in 0..read.i32()?.max(0) {
             let end = read.structure()?;
-            read.i32()
-                .context("read which part of the phone holds the key")?;
+            read.i32().context("read which part of the phone holds the key")?;
             for _ in 0..read.i32()?.max(0) {
                 let next = read.structure()?;
                 let tag = read.i32()?;
@@ -408,14 +365,7 @@ impl<'a> KeyMint<'a> {
     /// key was made for, so a wrong secret fails here rather than yielding
     /// something that looks like a key. A key guarded by a screen lock
     /// takes the note the secure world wrote when it was answered.
-    pub fn gcm_decrypt(
-        &self,
-        key_blob: &[u8],
-        app_id: &[u8],
-        nonce: &[u8],
-        body: &[u8],
-        note: Option<&Token>,
-    ) -> Result<Vec<u8>> {
+    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
         if self.keymaster().is_some() {
             return self.keymaster_gcm_decrypt(key_blob, app_id, nonce, body, note);
         }
@@ -438,14 +388,7 @@ impl<'a> KeyMint<'a> {
         Ok(out)
     }
 
-    fn keymaster_gcm_decrypt(
-        &self,
-        key_blob: &[u8],
-        app_id: &[u8],
-        nonce: &[u8],
-        body: &[u8],
-        note: Option<&Token>,
-    ) -> Result<Vec<u8>> {
+    fn keymaster_gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
         let operation = match self.keymaster_begin(key_blob, app_id, nonce, note) {
             Ok(operation) => operation,
             Err(e) if keymaster_refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
@@ -461,29 +404,16 @@ impl<'a> KeyMint<'a> {
         Ok(out)
     }
 
-    fn keymaster_begin(
-        &self,
-        key_blob: &[u8],
-        app_id: &[u8],
-        nonce: &[u8],
-        note: Option<&Token>,
-    ) -> Result<u64> {
+    fn keymaster_begin(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) -> Result<u64> {
         let mut call = Message::call(KEYMASTER);
         call.u32(PURPOSE_DECRYPT as u32);
         call.bytes(key_blob);
-        call.structures(
-            KEY_PARAMETER_BYTES,
-            hardware_parameters(app_id, Some(nonce)),
-        );
+        call.structures(KEY_PARAMETER_BYTES, hardware_parameters(app_id, Some(nonce)));
         call.structure(hardware_note(note));
-        let reply = self
-            .legacy()?
-            .transact(KM_BEGIN, &call)
-            .context("start a decryption")?;
+        let reply = self.legacy()?.transact(KM_BEGIN, &call).context("start a decryption")?;
         let mut read = Answer::new(reply.bytes());
         keymaster_ok(&mut read).context("start a decryption")?;
-        read.skip_empty_struct_vector()
-            .context("read the parameters the decryption came back with")?;
+        read.skip_empty_struct_vector().context("read the parameters the decryption came back with")?;
         read.u64().context("read the decryption's handle")
     }
 
@@ -494,18 +424,12 @@ impl<'a> KeyMint<'a> {
         call.bytes(input);
         call.structure(hardware_note(None));
         call.structure(empty_verification());
-        let reply = self
-            .legacy()?
-            .transact(KM_UPDATE, &call)
-            .context("feed the decryption")?;
+        let reply = self.legacy()?.transact(KM_UPDATE, &call).context("feed the decryption")?;
         let mut read = Answer::new(reply.bytes());
         keymaster_ok(&mut read).context("feed the decryption")?;
         read.u32().context("read how much the decryption took")?;
-        read.skip_empty_struct_vector()
-            .context("read the parameters the decryption came back with")?;
-        read.vector()
-            .map(<[u8]>::to_vec)
-            .context("read what the decryption gave back")
+        read.skip_empty_struct_vector().context("read the parameters the decryption came back with")?;
+        read.vector().map(<[u8]>::to_vec).context("read what the decryption gave back")
     }
 
     fn keymaster_finish(&self, operation: u64) -> Result<Vec<u8>> {
@@ -516,18 +440,11 @@ impl<'a> KeyMint<'a> {
         call.bytes(&[]);
         call.structure(hardware_note(None));
         call.structure(empty_verification());
-        let reply = self
-            .legacy()?
-            .transact(KM_FINISH, &call)
-            .context("close the decryption")?;
+        let reply = self.legacy()?.transact(KM_FINISH, &call).context("close the decryption")?;
         let mut read = Answer::new(reply.bytes());
-        keymaster_ok(&mut read)
-            .context("close the decryption, which is where a wrong key is refused")?;
-        read.skip_empty_struct_vector()
-            .context("read the parameters the decryption came back with")?;
-        read.vector()
-            .map(<[u8]>::to_vec)
-            .context("read what the decryption ended with")
+        keymaster_ok(&mut read).context("close the decryption, which is where a wrong key is refused")?;
+        read.skip_empty_struct_vector().context("read the parameters the decryption came back with")?;
+        read.vector().map(<[u8]>::to_vec).context("read what the decryption ended with")
     }
 
     fn keymaster_export(&self, key_blob: &[u8]) -> Result<Vec<u8>> {
@@ -536,15 +453,10 @@ impl<'a> KeyMint<'a> {
         call.bytes(key_blob);
         call.bytes(&[]);
         call.bytes(&[]);
-        let reply = self
-            .legacy()?
-            .transact(KM_EXPORT_KEY, &call)
-            .context("export the storage key")?;
+        let reply = self.legacy()?.transact(KM_EXPORT_KEY, &call).context("export the storage key")?;
         let mut read = Answer::new(reply.bytes());
         keymaster_ok(&mut read).context("export the storage key")?;
-        read.vector()
-            .map(<[u8]>::to_vec)
-            .context("read the exported storage key")
+        read.vector().map(<[u8]>::to_vec).context("read the exported storage key")
     }
 
     fn keymaster_authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
@@ -552,48 +464,30 @@ impl<'a> KeyMint<'a> {
         call.bytes(key_blob);
         call.bytes(app_id);
         call.bytes(&[]);
-        let reply = self
-            .legacy()?
-            .transact(KM_GET_KEY_CHARACTERISTICS, &call)
-            .context("ask what the key may be used for")?;
+        let reply = self.legacy()?.transact(KM_GET_KEY_CHARACTERISTICS, &call).context("ask what the key may be used for")?;
         let mut read = Answer::new(reply.bytes());
         keymaster_ok(&mut read).context("ask what the key may be used for")?;
         let characteristics = read.pointed().context("read the key's characteristics")?;
         if characteristics.len() != 32 {
-            bail!(
-                "the key service answered {} bytes of characteristics, and one record is 32",
-                characteristics.len()
-            );
+            bail!("the key service answered {} bytes of characteristics, and one record is 32", characteristics.len());
         }
         let mut out = Vec::new();
         for _ in 0..2 {
-            let parameters = read
-                .pointed()
-                .context("read one list of the key's characteristics")?;
-            if parameters.len() % KEY_PARAMETER_BYTES != 0 {
-                bail!(
-                    "a list of {} bytes does not hold whole {KEY_PARAMETER_BYTES}-byte key parameters",
-                    parameters.len()
-                );
+            let parameters = read.pointed().context("read one list of the key's characteristics")?;
+            if !parameters.len().is_multiple_of(KEY_PARAMETER_BYTES) {
+                bail!("a list of {} bytes does not hold whole {KEY_PARAMETER_BYTES}-byte key parameters", parameters.len());
             }
             for parameter in parameters.as_chunks::<KEY_PARAMETER_BYTES>().0 {
                 let tag = i32::from_le_bytes(parameter[0..4].try_into().expect("four bytes"));
                 let value = match tag & TAG_KIND {
-                    KIND_ULONG | KIND_ULONG_REP | KIND_DATE => {
-                        i64::from_le_bytes(parameter[8..16].try_into().expect("eight bytes"))
-                    }
-                    KIND_BYTES | KIND_BIGNUM => {
-                        u32::from_le_bytes(parameter[24..28].try_into().expect("four bytes")) as i64
-                    }
-                    _ => {
-                        u32::from_le_bytes(parameter[8..12].try_into().expect("four bytes")) as i64
-                    }
+                    KIND_ULONG | KIND_ULONG_REP | KIND_DATE => i64::from_le_bytes(parameter[8..16].try_into().expect("eight bytes")),
+                    KIND_BYTES | KIND_BIGNUM => u32::from_le_bytes(parameter[24..28].try_into().expect("four bytes")) as i64,
+                    _ => u32::from_le_bytes(parameter[8..12].try_into().expect("four bytes")) as i64,
                 };
                 out.push((tag, value));
                 // Every KeyParameter carries an embedded blob object, even
                 // when the blob is empty.
-                read.skip_address()
-                    .context("step over a key parameter's value")?;
+                read.skip_address().context("step over a key parameter's value")?;
             }
         }
         Ok(out)
@@ -603,24 +497,16 @@ impl<'a> KeyMint<'a> {
         let mut call = Message::call(KEYMASTER);
         call.bytes(key_blob);
         call.structures(KEY_PARAMETER_BYTES, params);
-        let reply = self
-            .legacy()?
-            .transact(KM_UPGRADE_KEY, &call)
-            .context("renew the key")?;
+        let reply = self.legacy()?.transact(KM_UPGRADE_KEY, &call).context("renew the key")?;
         let mut read = Answer::new(reply.bytes());
         keymaster_ok(&mut read).context("renew the key")?;
-        read.vector()
-            .map(<[u8]>::to_vec)
-            .context("read the renewed key")
+        read.vector().map(<[u8]>::to_vec).context("read the renewed key")
     }
 
     fn keymaster_abort(&self, operation: u64) -> Result<()> {
         let mut call = Message::call(KEYMASTER);
         call.u64(operation);
-        let reply = self
-            .legacy()?
-            .transact(KM_ABORT, &call)
-            .context("drop the decryption")?;
+        let reply = self.legacy()?.transact(KM_ABORT, &call).context("drop the decryption")?;
         keymaster_ok(&mut Answer::new(reply.bytes())).context("drop the decryption")
     }
 
@@ -635,36 +521,18 @@ impl<'a> KeyMint<'a> {
     /// key that was made bound to nothing.
     fn gcm_params(call: &mut Parcel, app_id: &[u8], nonce: &[u8]) {
         call.i32(if app_id.is_empty() { 5 } else { 6 });
-        parameter(
-            call,
-            TAG_BLOCK_MODE,
-            Value::Enum(VALUE_BLOCK_MODE, BLOCK_MODE_GCM),
-        );
-        parameter(
-            call,
-            TAG_PADDING,
-            Value::Enum(VALUE_PADDING_MODE, PADDING_NONE),
-        );
+        parameter(call, TAG_BLOCK_MODE, Value::Enum(VALUE_BLOCK_MODE, BLOCK_MODE_GCM));
+        parameter(call, TAG_PADDING, Value::Enum(VALUE_PADDING_MODE, PADDING_NONE));
         parameter(call, TAG_MAC_LENGTH, Value::Integer(128));
         if !app_id.is_empty() {
             parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
         }
         parameter(call, TAG_NONCE, Value::Blob(nonce));
-        parameter(
-            call,
-            TAG_PURPOSE,
-            Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT),
-        );
+        parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT));
     }
 
     /// Open a decryption with the key service and keep hold of it.
-    fn begin(
-        &self,
-        key_blob: &[u8],
-        app_id: &[u8],
-        nonce: &[u8],
-        note: Option<&Token>,
-    ) -> Result<Handle<'a>> {
+    fn begin(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) -> Result<Handle<'a>> {
         let mut call = Parcel::call(DEVICE);
         call.i32(PURPOSE_DECRYPT);
         call.blob(key_blob);
@@ -679,28 +547,17 @@ impl<'a> KeyMint<'a> {
 
         // The decryption the service opens outlives the reply that named
         // it, so take a share of it before the reply's room goes back.
-        let reply = self
-            .aidl()?
-            .transact(BEGIN, &call)
-            .context("start a decryption")?;
+        let reply = self.aidl()?.transact(BEGIN, &call).context("start a decryption")?;
         let mut read = reply.read();
         status::ok(&mut read).context("start a decryption")?;
-        read.structure()
-            .context("read what the key service answered")?;
+        read.structure().context("read what the key service answered")?;
         read.i64().context("read the decryption's challenge")?;
-        let params = read
-            .i32()
-            .context("read how many parameters the decryption came back with")?;
+        let params = read.i32().context("read how many parameters the decryption came back with")?;
         for _ in 0..params.max(0) {
-            let end = read
-                .structure()
-                .context("read a parameter the decryption came back with")?;
+            let end = read.structure().context("read a parameter the decryption came back with")?;
             read.go(end)?;
         }
-        match read
-            .object()
-            .context("read the decryption the key service opened")?
-        {
+        match read.object().context("read the decryption the key service opened")? {
             Some(h) => Handle::hold(reply.binder(), h),
             None => anyhow::bail!("the key service opened no decryption"),
         }
@@ -713,10 +570,7 @@ impl<'a> KeyMint<'a> {
         let mut call = Parcel::call(DEVICE);
         call.blob(key_blob);
         params(&mut call);
-        let reply = self
-            .aidl()?
-            .transact(UPGRADE_KEY, &call)
-            .context("renew the key")?;
+        let reply = self.aidl()?.transact(UPGRADE_KEY, &call).context("renew the key")?;
         let mut read = reply.read();
         status::ok(&mut read).context("renew the key")?;
         read.blob().context("read the renewed key")
@@ -727,9 +581,7 @@ impl<'a> KeyMint<'a> {
         call.blob(input);
         call.none();
         call.none();
-        let reply = operation
-            .transact(UPDATE, &call)
-            .context("feed the decryption")?;
+        let reply = operation.transact(UPDATE, &call).context("feed the decryption")?;
         let mut read = reply.read();
         status::ok(&mut read).context("feed the decryption")?;
         read.blob().context("read what the decryption gave back")
@@ -742,19 +594,14 @@ impl<'a> KeyMint<'a> {
         call.none();
         call.none();
         call.opt_blob(None);
-        let reply = operation
-            .transact(FINISH, &call)
-            .context("close the decryption")?;
+        let reply = operation.transact(FINISH, &call).context("close the decryption")?;
         let mut read = reply.read();
-        status::ok(&mut read)
-            .context("close the decryption, which is where a wrong key is refused")?;
+        status::ok(&mut read).context("close the decryption, which is where a wrong key is refused")?;
         read.blob().context("read what the decryption ended with")
     }
 
     fn abort(&self, operation: &Handle) -> Result<()> {
-        let reply = operation
-            .transact(ABORT, &Parcel::call(OPERATION))
-            .context("drop the decryption")?;
+        let reply = operation.transact(ABORT, &Parcel::call(OPERATION)).context("drop the decryption")?;
         status::ok(&mut reply.read()).context("drop the decryption")
     }
 
@@ -788,7 +635,5 @@ fn keymaster_ok(read: &mut Answer<'_>) -> Result<()> {
 
 fn keymaster_refused_with(error: &anyhow::Error) -> Option<i32> {
     let said = format!("{error:#}");
-    said.rsplit("code ")
-        .next()
-        .and_then(|value| value.parse().ok())
+    said.rsplit("code ").next().and_then(|value| value.parse().ok())
 }

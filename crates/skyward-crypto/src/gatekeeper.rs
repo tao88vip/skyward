@@ -158,12 +158,19 @@ impl<'a> Gatekeeper<'a> {
     pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
         let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
-        if service::declared(binder, SERVICE)? {
-            let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
+        // Android 11 has no AIDL Gatekeeper, and its service manager has no
+        // isDeclared call. Try AIDL lookup first and fall through to HIDL.
+        if let Ok(Some(device)) = service::find(binder, SERVICE) {
             return Ok(Gatekeeper::Newer(device));
         }
-        let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
-        Ok(Gatekeeper::Older(device))
+        if let Some(device) = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)? {
+            return Ok(Gatekeeper::Older(device));
+        }
+        let name = match service::declared(binder, SERVICE).unwrap_or(false) {
+            true => SERVICE,
+            false => HARDWARE_SERVICE,
+        };
+        bail!("{}", not_running(name))
     }
 
     /// What the service says it serves. This changes nothing and takes no

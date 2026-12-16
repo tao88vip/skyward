@@ -25,6 +25,34 @@ const FN_KEY_BLOB: &str = "keymaster_key_blob";
 const FN_SECDISCARDABLE: &str = "secdiscardable";
 const FN_STRETCHING: &str = "stretching";
 
+/// How Vold turns the caller's secret into the extra application id that the
+/// wrapped key is bound to on Android 11 and earlier. Android 12 and later
+/// write no `stretching` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stretching {
+    None,
+    NoPassword,
+}
+
+impl Stretching {
+    fn read(dir: &Path) -> Result<Option<Stretching>> {
+        let path = dir.join(FN_STRETCHING);
+        let value = match fs::read_to_string(&path) {
+            Ok(value) => value,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        match value.trim() {
+            "none" => Ok(Some(Stretching::None)),
+            "nopassword" => Ok(Some(Stretching::NoPassword)),
+            other if other.starts_with("scrypt ") => {
+                bail!("{} was written by an Android too old for Skyward to read ({other})", dir.display())
+            }
+            other => bail!("{} names an unknown stretching scheme: {other:?}", dir.display()),
+        }
+    }
+}
+
 /// SHA-512 of `data` behind a fixed prefix.
 pub fn hash_with_prefix(prefix: &[u8], data: &[u8]) -> Vec<u8> {
     let mut padded = prefix.to_vec();
@@ -57,6 +85,7 @@ pub trait Decryptor {
 pub struct StoredKey {
     encrypted: Vec<u8>,
     key_blob: Option<Vec<u8>>,
+    stretching: Option<Stretching>,
     /// The hash of the blob whose erasure makes the key unrecoverable.
     /// Directories written without one hash nothing.
     secdiscardable_hash: Vec<u8>,
@@ -69,9 +98,7 @@ impl StoredKey {
         if version.trim() != VERSION {
             bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
         }
-        if dir.join(FN_STRETCHING).exists() {
-            bail!("{} was written by an Android too old for Skyward to read", dir.display());
-        }
+        let stretching = Stretching::read(dir)?;
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
             false => Vec::new(),
@@ -80,23 +107,30 @@ impl StoredKey {
             true => Some(read(FN_KEY_BLOB)?),
             false => None,
         };
-        Ok(StoredKey { encrypted: read(FN_ENCRYPTED_KEY)?, key_blob, secdiscardable_hash })
+        Ok(StoredKey { encrypted: read(FN_ENCRYPTED_KEY)?, key_blob, stretching, secdiscardable_hash })
     }
 
     /// What the wrapping is bound to: the directory's own hash and whatever
     /// secret guards it. A wrong secret gives a wrong binding, and the
     /// unwrapping fails rather than producing a key that looks usable.
-    fn app_id(&self, secret: &[u8]) -> Vec<u8> {
+    fn app_id(&self, secret: &[u8]) -> Result<Vec<u8>> {
         let mut id = self.secdiscardable_hash.clone();
-        id.extend_from_slice(secret);
-        id
+        match self.stretching {
+            None | Some(Stretching::None) => id.extend_from_slice(secret),
+            Some(Stretching::NoPassword) => {
+                if !secret.is_empty() {
+                    bail!("this key is stored with no password, but a secret was supplied");
+                }
+            }
+        }
+        Ok(id)
     }
 
     /// What the phone's key service says the wrapping key may be used for.
     #[cfg(target_os = "android")]
     pub fn authorizations(&self, service: &crate::keymint::KeyMint) -> Result<Vec<(i32, i64)>> {
         let blob = self.key_blob.as_ref().context("this key is wrapped by a secret, not by the key service")?;
-        service.authorizations(blob, &self.app_id(&[]))
+        service.authorizations(blob, &self.app_id(&[])?)
     }
 
     /// The key itself.
@@ -107,13 +141,21 @@ impl StoredKey {
         let (nonce, body) = self.encrypted.split_at(NONCE_BYTES);
         match how {
             Unwrap::Hardware(service) => {
+                if self.stretching == Some(Stretching::None) {
+                    bail!("this key is wrapped by a secret, and no secret was supplied for it");
+                }
                 let blob = self
                     .key_blob
                     .as_ref()
                     .context("this key is wrapped by a secret, and none was given")?;
-                service.gcm_decrypt(blob, &self.app_id(&[]), nonce, body)
+                service.gcm_decrypt(blob, &self.app_id(&[])?, nonce, body)
             }
-            Unwrap::Secret(secret) => decrypt_with_secret(&self.app_id(secret), nonce, body),
+            Unwrap::Secret(secret) => {
+                if self.stretching == Some(Stretching::NoPassword) {
+                    bail!("this key needs the phone's key service, not a software secret");
+                }
+                decrypt_with_secret(&self.app_id(secret)?, nonce, body)
+            }
         }
     }
 }
@@ -173,6 +215,7 @@ mod tests {
         StoredKey {
             encrypted,
             key_blob: None,
+            stretching: None,
             secdiscardable_hash: hash_with_prefix(SECDISCARDABLE_PREFIX, secdiscardable),
         }
     }
@@ -231,6 +274,22 @@ mod tests {
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));
+    }
+
+    #[test]
+    fn android_11_no_password_and_none_stretching_are_read() {
+        for (name, expected, secret) in [
+            ("nopassword", Some(Stretching::NoPassword), b"".as_slice()),
+            ("none", Some(Stretching::None), b"software secret".as_slice()),
+        ] {
+            let dir = tempdir(name);
+            fs::write(dir.join(FN_VERSION), VERSION).unwrap();
+            fs::write(dir.join(FN_STRETCHING), name).unwrap();
+            fs::write(dir.join(FN_ENCRYPTED_KEY), [0u8; NONCE_BYTES + TAG_BYTES + KEY_BYTES]).unwrap();
+            let key = StoredKey::load(&dir).unwrap();
+            assert_eq!(key.stretching, expected);
+            assert_eq!(key.app_id(secret).unwrap(), secret);
+        }
     }
 
     #[test]

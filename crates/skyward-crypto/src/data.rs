@@ -308,9 +308,9 @@ fn open_shared(service: &KeyMint) -> Result<[u8; crate::fscrypt::NAME_BYTES]> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
     let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
     let raw = hardware_key(service, Path::new(SHARED_KEY), wrapped)?;
-    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
     let recorded = crate::fscrypt::recorded_name(Path::new(SHARED_NAME))?;
-    if name != recorded {
+    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, Some(recorded.as_slice()))?;
+    if recorded.len() == crate::fscrypt::NAME_BYTES && name.as_slice() != recorded.as_slice() {
         anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
     }
     Ok(name)
@@ -338,7 +338,8 @@ fn open_users(service: &KeyMint) -> Result<Vec<u32>> {
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
         let raw = hardware_key(service, &dir, wrapped)?;
-        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+        let recorded = policy_ref(&[format!("/data/misc_de/{user}"), format!("/data/user_de/{user}"), format!("/data/system_de/{user}")])?;
+        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, recorded.as_deref())?;
     }
     Ok(users)
 }
@@ -469,7 +470,7 @@ fn made_up_credential(service: &KeyMint, user: u32, id: &str, owner: Option<&Tok
         anyhow::bail!("{} is {} bytes, too few to hold a credential", file.display(), stored.len());
     }
     let (nonce, body) = stored.split_at(NONCE_BYTES);
-    let held = crate::keystore2::key_blob(Path::new(crate::keystore2::DATABASE), &alias)?;
+    let held = crate::keystore2::key_blob_for_user(Path::new(crate::keystore2::DATABASE), &alias, user)?;
     let credential = service.gcm_decrypt(&held, &[], nonce, body, owner).with_context(|| {
         format!("open the credential the phone made up for user {user}, which is kept behind the owner's own")
     })?;
@@ -489,6 +490,35 @@ const TAG_BYTES: usize = 16;
 /// owner's own secret gave. The owner's files open, their shared storage
 /// shows at /sdcard.
 fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owner: Option<&Token>) -> Result<Note> {
+    let (raw, wrapped, synthetic_password) = user_key(service, user, credential, owner)?;
+    let recorded = policy_ref(&[format!("/data/misc_ce/{user}"), format!("/data/user/{user}"), format!("/data/system_ce/{user}")])?;
+    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, recorded.as_deref())?;
+    if user == OWNER {
+        show_owner_storage()?;
+    }
+    secret_note(user, &synthetic_password)
+}
+
+/// Recover and export a user's filesystem key without installing it into a
+/// mounted filesystem. This is the read-only check to run against the live
+/// system before trying the recovery.
+pub fn check_user_key(service: &KeyMint, user: u32, credential: &[u8]) -> Result<Vec<u8>> {
+    user_key(service, user, Some(credential), None).map(|(key, _, _)| key)
+}
+
+/// A policy reference from the first of `paths` that exists, which all name
+/// the same user's DE or CE storage.
+fn policy_ref(paths: &[String]) -> Result<Option<Vec<u8>>> {
+    for path in paths {
+        let path = Path::new(path);
+        if path.is_dir() {
+            return crate::fscrypt::policy_ref(path);
+        }
+    }
+    anyhow::bail!("none of {paths:?} is here to name the user's storage key")
+}
+
+fn user_key(service: &KeyMint, user: u32, credential: Option<&[u8]>, owner: Option<&Token>) -> Result<(Vec<u8>, bool, Vec<u8>)> {
     let protector = protector(user)?;
     let stretched = match &protector.lock {
         Some(lock) => {
@@ -527,7 +557,7 @@ fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owne
         }
         (Bound::Secdiscardable(secdiscardable), None) => (crate::user::protector_secret(&stretched, secdiscardable), None),
     };
-    let held = crate::keystore2::key_blob(Path::new(crate::keystore2::DATABASE), &protector.key_alias())?;
+    let held = crate::keystore2::key_blob_for_user(Path::new(crate::keystore2::DATABASE), &protector.key_alias(), user)?;
     let content = crate::user::content(&protector.blob)?;
     if content.len() < NONCE_BYTES + TAG_BYTES {
         anyhow::bail!("the user's blob is too short to hold anything");
@@ -548,11 +578,7 @@ fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owne
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
-    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
-    if user == OWNER {
-        show_owner_storage()?;
-    }
-    secret_note(user, &synthetic_password)
+    Ok((raw, wrapped, synthetic_password))
 }
 
 /// What the secure world wrote for a user's own secret, which is what the

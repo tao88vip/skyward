@@ -30,8 +30,6 @@ const MAP_BYTES: usize = 1024 * 1024 - 8192;
 
 /// The caller waits for no reply.
 const TF_ONE_WAY: u32 = 0x01;
-/// The call takes no file descriptors but is willing to receive them.
-const TF_ACCEPT_FDS: u32 = 0x10;
 /// The reply carries a bare error number in place of a payload.
 const TF_STATUS_CODE: u32 = 0x08;
 
@@ -139,7 +137,7 @@ impl Binder {
         let td = TransactionData {
             target: handle as u64,
             code,
-            flags: TF_ACCEPT_FDS,
+            flags: 0,
             data_size: payload.len() as u64,
             offsets_size: (addresses.len() * 8) as u64,
             buffer: payload.as_ptr() as u64,

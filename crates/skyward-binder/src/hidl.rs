@@ -43,6 +43,12 @@ pub struct Message {
     pointed: u64,
 }
 
+/// A structure sent by value, with the byte strings its own fields point at.
+pub struct EmbeddedStruct {
+    pub bytes: Vec<u8>,
+    pub children: Vec<(usize, Vec<u8>)>,
+}
+
 impl Message {
     /// A call to `interface`, opened with the name the far side checks
     /// before it looks at anything the method itself takes.
@@ -80,6 +86,48 @@ impl Message {
         self.framed(at, value.len(), value.len() + 1);
     }
 
+    /// A `vec<struct>`: the vector's 16-byte frame, its elements, then every
+    /// byte string those elements point at.
+    pub fn structures(&mut self, element_size: usize, values: Vec<EmbeddedStruct>) {
+        let count = values.len();
+        let mut elements = Vec::with_capacity(element_size * count);
+        for value in &values {
+            assert_eq!(value.bytes.len(), element_size, "a structure is its declared size");
+            elements.extend_from_slice(&value.bytes);
+        }
+        let length = elements.len();
+        let data_index = self.held.len();
+        let at = self.keep(elements);
+        let parent = self.framed(at, count, length);
+        for (index, value) in values.into_iter().enumerate() {
+            for (offset, bytes) in value.children {
+                assert!(offset + size_of::<u64>() <= element_size, "an embedded field holds a handle");
+                let at = self.keep(bytes);
+                let length = self.held.last().expect("the child is held").len();
+                let handle = self.embedded(at, length, parent, index * element_size + offset);
+                let data = &mut self.held[data_index];
+                data[index * element_size + offset..index * element_size + offset + 8].copy_from_slice(&(handle as u64).to_le_bytes());
+            }
+        }
+    }
+
+    /// One structure sent by value, with the byte strings its own fields
+    /// point at.
+    pub fn structure(&mut self, value: EmbeddedStruct) {
+        let data_index = self.held.len();
+        let at = self.keep(value.bytes);
+        let length = self.held.last().expect("the structure is held").len();
+        let parent = self.address(at, length, None);
+        for (offset, bytes) in value.children {
+            assert!(offset + size_of::<u64>() <= length, "an embedded field holds a handle");
+            let at = self.keep(bytes);
+            let length = self.held.last().expect("the child is held").len();
+            let handle = self.embedded(at, length, parent, offset);
+            let data = &mut self.held[data_index];
+            data[offset..offset + 8].copy_from_slice(&(handle as u64).to_le_bytes());
+        }
+    }
+
     /// Hold on to bytes the driver will read, and say where they are.
     fn keep(&mut self, bytes: Vec<u8>) -> u64 {
         let bytes = bytes.into_boxed_slice();
@@ -89,8 +137,8 @@ impl Message {
     }
 
     /// The pair of addresses a run of bytes is written as: the frame, and
-    /// then the bytes it points at.
-    fn framed(&mut self, at: u64, count: usize, length: usize) {
+    /// then the bytes it points at. Answers with the handle of the bytes.
+    fn framed(&mut self, at: u64, count: usize, length: usize) -> usize {
         let mut frame = Vec::with_capacity(FRAME_BYTES);
         frame.extend_from_slice(&at.to_le_bytes());
         frame.extend_from_slice(&(count as u32).to_le_bytes());
@@ -98,22 +146,29 @@ impl Message {
         frame.extend_from_slice(&[0; 4]);
         let frame_at = self.keep(frame);
         let parent = self.address(frame_at, FRAME_BYTES, None);
-        self.address(at, length, Some(parent));
+        self.embedded(at, length, parent, 0)
     }
 
     /// Write an address among the values and say where it sits, which is
     /// how the driver finds it. The answer is which address this is, for
     /// the one pointing inside it to name.
     fn address(&mut self, at: u64, length: usize, inside: Option<usize>) -> usize {
+        self.buffer(at, length, inside.map(|parent| (parent, 0)))
+    }
+
+    fn embedded(&mut self, at: u64, length: usize, parent: usize, parent_offset: usize) -> usize {
+        self.buffer(at, length, Some((parent, parent_offset)))
+    }
+
+    fn buffer(&mut self, at: u64, length: usize, parent: Option<(usize, usize)>) -> usize {
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
-        self.data.extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
+        self.data.extend_from_slice(&parent.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data.extend_from_slice(&(inside.unwrap_or(0) as u64).to_le_bytes());
-        // The address inside the frame is the frame's first field.
-        self.data.extend_from_slice(&0u64.to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(parent, _)| parent) as u64).to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
         which
     }
@@ -161,6 +216,14 @@ impl<'a> Answer<'a> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
 
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+    }
+
+    pub fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+    }
+
     /// A truth value: a byte, padded to four as everything is.
     pub fn bool(&mut self) -> Result<bool> {
         Ok(self.take(4)?[0] != 0)
@@ -181,6 +244,67 @@ impl<'a> Answer<'a> {
             bail!("the service left out something the call asked for");
         }
         Ok(unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) })
+    }
+
+    /// Step over an address in the reply without reading what it points at.
+    pub fn skip_address(&mut self) -> Result<()> {
+        let raw = self.take(ADDRESS_BYTES)?;
+        let kind = u32::from_le_bytes(raw[0..4].try_into().expect("four bytes"));
+        if kind != ADDRESS {
+            bail!("the reply holds {kind:#x} where an address was expected");
+        }
+        Ok(())
+    }
+
+    /// A top-level `vec<uint8_t>`: its frame, then its bytes.
+    pub fn vector(&mut self) -> Result<&'a [u8]> {
+        let frame = self.pointed()?;
+        if frame.len() < FRAME_BYTES {
+            bail!("a vector's frame is {} bytes", frame.len());
+        }
+        let size = u32::from_le_bytes(frame[8..12].try_into().expect("four bytes")) as usize;
+        if size == 0 {
+            self.skip_address()?;
+            return Ok(&[]);
+        }
+        let data = self.pointed()?;
+        if data.len() != size {
+            bail!("a vector of {size} bytes carries {}", data.len());
+        }
+        Ok(data)
+    }
+
+    /// Step over a `vec<struct>` whose elements are none.
+    pub fn skip_empty_struct_vector(&mut self) -> Result<()> {
+        let frame = self.pointed()?;
+        if frame.len() < FRAME_BYTES {
+            bail!("a vector's frame is {} bytes", frame.len());
+        }
+        let count = u32::from_le_bytes(frame[8..12].try_into().expect("four bytes"));
+        self.skip_address()?;
+        if count != 0 {
+            bail!("a reply carries {count} unexpected structures");
+        }
+        Ok(())
+    }
+
+    /// A top-level HIDL string: its 16-byte frame, then UTF-8 and a
+    /// terminator.
+    pub fn hidl_string(&mut self) -> Result<String> {
+        let frame = self.pointed()?;
+        if frame.len() != FRAME_BYTES {
+            bail!("text has a frame of {} bytes", frame.len());
+        }
+        let size = u32::from_le_bytes(frame[8..12].try_into().expect("four bytes")) as usize;
+        if size == 0 {
+            self.skip_address()?;
+            return Ok(String::new());
+        }
+        let raw = self.pointed()?;
+        if raw.len() < size + 1 || raw[size] != 0 {
+            bail!("text of {size} bytes is not terminated");
+        }
+        Ok(String::from_utf8_lossy(&raw[..size]).into_owned())
     }
 
     /// Text the far side wrote as its own value rather than as a frame.
@@ -264,7 +388,7 @@ mod tests {
 
     /// Reads the parts of a written call back out of its own memory, the
     /// way the driver does: the values, and each address among them.
-    fn written(m: &Message) -> Vec<(u32, u64, Vec<u8>)> {
+    fn written(m: &Message) -> Vec<(u32, u64, u64, Vec<u8>)> {
         m.addresses
             .iter()
             .map(|at| {
@@ -273,10 +397,10 @@ mod tests {
                 let points = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 let length = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
+                let inside_at = u64::from_le_bytes(raw[32..40].try_into().unwrap());
                 let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
-                assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
-                (flags, inside, bytes)
+                (flags, inside, inside_at, bytes)
             })
             .collect()
     }
@@ -307,11 +431,12 @@ mod tests {
         let parts = written(&m);
         assert_eq!(parts.len(), 2, "the frame, then the bytes");
         assert_eq!(parts[0].0, 0, "the frame points inside nothing");
-        assert_eq!(parts[0].2.len(), FRAME_BYTES);
-        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 3, "how many bytes there are");
+        assert_eq!(parts[0].3.len(), FRAME_BYTES);
+        assert_eq!(u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()), 3, "how many bytes there are");
         assert_eq!(parts[1].0, INSIDE_ANOTHER, "the bytes sit inside the frame");
         assert_eq!(parts[1].1, 0, "inside the first address of the call");
-        assert_eq!(parts[1].2, vec![1, 2, 3]);
+        assert_eq!(parts[1].2, 0);
+        assert_eq!(parts[1].3, vec![1, 2, 3]);
         assert_eq!(m.pointed, FRAME_BYTES as u64 + WORD, "both rounded up to a word");
     }
 
@@ -320,8 +445,8 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.text("default");
         let parts = written(&m);
-        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 7, "the terminator is not counted");
-        assert_eq!(parts[1].2, b"default\0", "but it is carried");
+        assert_eq!(u32::from_le_bytes(parts[0].3[8..12].try_into().unwrap()), 7, "the terminator is not counted");
+        assert_eq!(parts[1].3, b"default\0", "but it is carried");
     }
 
     #[test]
@@ -329,9 +454,36 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.bytes(&[9; 5]);
         let parts = written(&m);
-        let in_frame = u64::from_le_bytes(parts[0].2[0..8].try_into().unwrap());
+        let in_frame = u64::from_le_bytes(parts[0].3[0..8].try_into().unwrap());
         let raw = &m.data[m.addresses[1] as usize..];
         assert_eq!(in_frame, u64::from_le_bytes(raw[8..16].try_into().unwrap()));
+    }
+
+    #[test]
+    fn a_vector_of_structures_carries_each_nested_byte_string() {
+        let mut first = vec![0u8; 48];
+        first[0..4].copy_from_slice(&7u32.to_le_bytes());
+        first[32..36].copy_from_slice(&3u32.to_le_bytes());
+        let mut second = vec![0u8; 48];
+        second[0..4].copy_from_slice(&9u32.to_le_bytes());
+        second[8..12].copy_from_slice(&12u32.to_le_bytes());
+        second[16..24].copy_from_slice(&128u64.to_le_bytes());
+        let mut m = Message::call("a.b@1.0::IC");
+        m.structures(
+            48,
+            vec![
+                EmbeddedStruct { bytes: first, children: vec![(24, b"abc".to_vec())] },
+                EmbeddedStruct { bytes: second, children: Vec::new() },
+            ],
+        );
+        let parts = written(&m);
+        assert_eq!(parts.len(), 3, "a frame, the elements and one child");
+        assert_eq!(parts[1].1, 0, "the elements are held by the frame");
+        assert_eq!(parts[2].0, INSIDE_ANOTHER);
+        assert_eq!(parts[2].1, 1, "the child is held by the elements");
+        assert_eq!(parts[2].2, 24, "the child's handle sits in the first vector field");
+        assert_eq!(parts[2].3, b"abc");
+        assert_eq!(u64::from_le_bytes(parts[1].3[24..32].try_into().unwrap()), 2);
     }
 
     #[test]

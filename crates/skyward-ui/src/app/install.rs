@@ -50,11 +50,11 @@ impl Pick {
     /// partition that lies in `place`: the ones picked where the phone has
     /// it in each slot, the one it runs from where it is a logical
     /// partition, and none where the phone has it once.
-    pub fn slots(self, place: FlashPlace, current: Slot) -> Vec<Slot> {
+    pub fn slots(self, place: FlashPlace, current: Option<Slot>) -> Vec<Slot> {
         match (place, self) {
-            (FlashPlace::Single, _) => Vec::new(),
-            (FlashPlace::Logical, _) | (FlashPlace::Slotted, Pick::Current) => vec![current],
-            (FlashPlace::Slotted, Pick::Other) => vec![current.other()],
+            (FlashPlace::Fixed | FlashPlace::Single, _) => Vec::new(),
+            (FlashPlace::Logical, _) | (FlashPlace::Slotted, Pick::Current) => current.into_iter().collect(),
+            (FlashPlace::Slotted, Pick::Other) => current.map(Slot::other).into_iter().collect(),
             (FlashPlace::Slotted, Pick::Both) => vec![Slot::A, Slot::B],
         }
     }
@@ -470,9 +470,10 @@ mod tests {
         tap_at(&mut app, &f, &i, Action::FlashPartition(2), 1000);
         assert_eq!(picks(&mut app), 0, "a logical partition is the running slot's, with nothing to pick");
         assert_eq!(swipe_to_flash(&mut app, &f, &i), vec![Effect::Flash { partition: "vendor".into(), place: FlashPlace::Logical, pick: Pick::Both }]);
-        assert_eq!(Pick::Both.slots(FlashPlace::Logical, Slot::B), [Slot::B], "whatever was picked for another partition");
-        assert_eq!(Pick::Other.slots(FlashPlace::Slotted, Slot::B), [Slot::A]);
-        assert!(Pick::Current.slots(FlashPlace::Single, Slot::A).is_empty(), "super is in no slot");
+        assert_eq!(Pick::Both.slots(FlashPlace::Logical, Some(Slot::B)), [Slot::B], "whatever was picked for another partition");
+        assert_eq!(Pick::Other.slots(FlashPlace::Slotted, Some(Slot::B)), [Slot::A]);
+        assert!(Pick::Current.slots(FlashPlace::Single, Some(Slot::A)).is_empty(), "super is in no slot");
+        assert!(Pick::Current.slots(FlashPlace::Fixed, None).is_empty(), "a fixed partition is in no slot");
         // Once it is made as large as the image it no longer holds what it
         // held, though nothing of the image is in it yet.
         app.install(Event::Progress(Stage::Resizing), 1000);

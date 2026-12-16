@@ -818,15 +818,15 @@ pub fn partition_role(l: Lang, partition: &FlashTarget) -> &'static str {
     l.pick(match (partition.place, partition.name.as_str()) {
         (FlashPlace::Logical, _) => role::LOGICAL,
         (FlashPlace::Single, _) => role::WHOLE_SUPER,
-        (FlashPlace::Slotted, "boot") => role::BOOT,
-        (FlashPlace::Slotted, "init_boot") => role::INIT_BOOT,
-        (FlashPlace::Slotted, "recovery") => role::RECOVERY,
-        (FlashPlace::Slotted, "vendor_boot") => role::VENDOR_BOOT,
-        (FlashPlace::Slotted, "dtbo") => role::DTBO,
-        (FlashPlace::Slotted, "vbmeta") => role::VBMETA,
-        (FlashPlace::Slotted, "vbmeta_system") => role::VBMETA_SYSTEM,
-        (FlashPlace::Slotted, "vbmeta_vendor") => role::VBMETA_VENDOR,
-        (FlashPlace::Slotted, _) => role::PARTITION,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "boot") => role::BOOT,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "init_boot") => role::INIT_BOOT,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "recovery") => role::RECOVERY,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "vendor_boot") => role::VENDOR_BOOT,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "dtbo") => role::DTBO,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "vbmeta") => role::VBMETA,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "vbmeta_system") => role::VBMETA_SYSTEM,
+        (FlashPlace::Slotted | FlashPlace::Fixed, "vbmeta_vendor") => role::VBMETA_VENDOR,
+        (FlashPlace::Slotted | FlashPlace::Fixed, _) => role::PARTITION,
     })
 }
 
@@ -836,7 +836,7 @@ pub fn partition_room(l: Lang, partition: &FlashCandidate) -> String {
     let size = bytes(partition.capacity);
     match partition.target.place {
         FlashPlace::Logical => texts::flash::up_to(l, &size),
-        FlashPlace::Slotted | FlashPlace::Single => size,
+        FlashPlace::Slotted | FlashPlace::Fixed | FlashPlace::Single => size,
     }
 }
 
@@ -844,7 +844,7 @@ pub fn partition_room(l: Lang, partition: &FlashCandidate) -> String {
 pub fn partition_short(l: Lang, partition: &FlashTarget) -> &'static str {
     l.pick(match partition.place {
         FlashPlace::Logical => texts::flash::NO_ROOM,
-        FlashPlace::Slotted | FlashPlace::Single => texts::flash::TOO_SMALL,
+        FlashPlace::Slotted | FlashPlace::Fixed | FlashPlace::Single => texts::flash::TOO_SMALL,
     })
 }
 

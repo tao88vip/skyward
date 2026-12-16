@@ -134,13 +134,6 @@ pub enum Step {
     Storage,
 }
 
-impl Step {
-    /// Whether the part is found only in folders users' own keys lock.
-    fn needs_users(self) -> bool {
-        matches!(self, Step::AppData | Step::AppCaches)
-    }
-}
-
 /// Why erasing does not start.
 #[derive(Debug)]
 pub enum Refusal {
@@ -245,7 +238,9 @@ impl Plan {
         // partition and /metadata: the installed system's goes back into
         // the boot partitions first, while /metadata still tells where it
         // is kept. One that does not mount keeps track of none.
-        if mount::is_mount_point(Path::new(METADATA)).map_err(failed(Step::Data))? {
+        if mount::is_mount_point(Path::new(METADATA)).map_err(failed(Step::Data))?
+            && skyward_vab::current_slot().map_err(failed(Step::Data))?.is_some()
+        {
             skyward_systems::install::ensure_installed().map_err(failed(Step::Data))?;
         }
         release_data().map_err(failed(Step::Data))?;
@@ -322,22 +317,22 @@ impl Parts {
             tell(Event::Opened(opening));
         }
         let users = Users::of_the_phone();
-        let keeping = self.keep_backups && self.steps.contains(&Step::Media);
-        if keeping || self.steps.iter().any(|s| s.needs_users()) {
-            let locked = users.locked().map_err(|e| Stop::Closed(format!("{e:#}")))?;
-            if !locked.is_empty() {
-                return Err(Stop::Locked(locked));
-            }
+        let locked = match in_data {
+            true => users.locked().map_err(|e| Stop::Closed(format!("{e:#}")))?,
+            false => Vec::new(),
+        };
+        if self.keep_backups && self.steps.contains(&Step::Media) && !locked.is_empty() {
+            return Err(Stop::Locked(locked));
         }
         for &step in &self.steps {
             tell(Event::At(step));
             let erased = match step {
-                Step::AppData => users.app_data().and_then(|(paths, folders)| {
+                Step::AppData => users.app_data(&locked).and_then(|(paths, folders)| {
                     clear(&paths, tell)?;
                     forget_cache_inodes(&folders)
                 }),
                 Step::Media => shared_storage(&users.storage, self.keep_backups).and_then(|paths| clear(&paths, tell)),
-                Step::AppCaches => users.app_caches().and_then(|paths| clear(&paths, tell)),
+                Step::AppCaches => users.app_caches(&locked).and_then(|paths| clear(&paths, tell)),
                 Step::SystemCaches => clear_files(&SYSTEM_CACHES.map(PathBuf::from), tell),
                 Step::Art => clear_files(&ART_CACHES.map(PathBuf::from), tell),
                 Step::Logs => users.logs(&self.logs).and_then(|folders| clear_files(&folders, tell)),
@@ -542,10 +537,9 @@ fn measure(logs: &[PathBuf], stop: &AtomicBool, tell: &mut dyn FnMut(Found)) -> 
     size(Step::SystemCaches, &folders(&SYSTEM_CACHES))?;
     size(Step::Art, &folders(&ART_CACHES))?;
     size(Step::Systems, &[PathBuf::from(SYSTEMS)])?;
-    if users.locked()?.is_empty() {
-        size(Step::AppCaches, &users.app_caches()?)?;
-        size(Step::AppData, &users.app_data()?.0)?;
-    }
+    let locked = users.locked()?;
+    size(Step::AppCaches, &users.app_caches(&locked)?)?;
+    size(Step::AppData, &users.app_data(&locked)?.0)?;
     if skyward_crypto::fscrypt::unlocked(&users.storage(0))? {
         size(Step::Storage, &reset::storage(&users.storage, Keeps::Storage)?)?;
     }
@@ -638,13 +632,18 @@ impl Users {
     /// user, both parts of it, and what each app keeps in its folders in
     /// shared storage. The folders stay as the system made them. The
     /// folders the system notes the caches of come with it, as the notes
-    /// go too.
-    fn app_data(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    /// go too. For a locked user, the whole entries under the user's CE
+    /// folder go by the scrambled names the filesystem still shows.
+    fn app_data(&self, locked: &[u32]) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         let (mut paths, mut own) = (Vec::new(), Vec::new());
         for user in self.list()? {
-            for app in folders(&self.apps(user))? {
-                paths.extend(contents(&app)?);
-                own.push(app);
+            if locked.contains(&user) {
+                paths.extend(contents(&self.apps(user))?);
+            } else {
+                for app in folders(&self.apps(user))? {
+                    paths.extend(contents(&app)?);
+                    own.push(app);
+                }
             }
             for app in folders(&self.apps_early(user))? {
                 paths.extend(contents(&app)?);
@@ -660,13 +659,22 @@ impl Users {
 
     /// What clearing every app's caches deletes, as the system clears one
     /// app's: all its cache folders hold, in both parts of its own data and
-    /// in its folder in shared storage, for every user. The folders stay.
-    fn app_caches(&self) -> Result<Vec<PathBuf>> {
+    /// in its folder in shared storage, for every user. A locked user's
+    /// cache folders are found by the inode notes on the app folders. The
+    /// folders stay.
+    fn app_caches(&self, locked: &[u32]) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for user in self.list()? {
-            for app in folders(&self.apps(user))?.into_iter().chain(folders(&self.apps_early(user))?) {
-                for cache in APP_CACHES {
-                    paths.extend(folder_contents(&app.join(cache))?);
+            let own = self.apps(user);
+            for app in folders(&own)?.into_iter().chain(folders(&self.apps_early(user))?) {
+                if locked.contains(&user) && app.starts_with(&own) {
+                    for cache in noted_cache_folders(&app)? {
+                        paths.extend(contents(&cache)?);
+                    }
+                } else {
+                    for cache in APP_CACHES {
+                        paths.extend(folder_contents(&app.join(cache))?);
+                    }
                 }
             }
             for app in folders(&self.storage(user).join(SHARED_APP_FOLDERS[0]))? {
@@ -709,6 +717,39 @@ fn folder_contents(path: &Path) -> Result<Vec<PathBuf>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).with_context(|| format!("look at {}", path.display())),
     }
+}
+
+/// The cache folders Android noted on an app's data folder by inode. Their
+/// names are encrypted while a user's key is out, but the inode numbers
+/// still identify the matching entries.
+fn noted_cache_folders(app: &Path) -> Result<Vec<PathBuf>> {
+    let path = path_cstr(app)?;
+    let mut noted = Vec::new();
+    for name in CACHE_INODES {
+        let name = cstr(name);
+        let mut inode = [0u8; 8];
+        let read = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), inode.as_mut_ptr().cast(), inode.len()) };
+        if read < 0 {
+            let e = std::io::Error::last_os_error();
+            if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
+                continue;
+            }
+            return Err(e).with_context(|| format!("read the caches noted on {}", app.display()));
+        }
+        if read as usize == inode.len() {
+            noted.push(u64::from_ne_bytes(inode));
+        }
+    }
+    if noted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut matched = Vec::new();
+    for entry in folders(app)? {
+        if fs::symlink_metadata(&entry).is_ok_and(|meta| noted.contains(&meta.ino())) {
+            matched.push(entry);
+        }
+    }
+    Ok(matched)
 }
 
 /// Forget the inodes noted on each of `folders` for the cache folders that
@@ -1176,7 +1217,7 @@ mod tests {
         let users = users_at(&root);
         assert_eq!(users.list().unwrap(), [0, 10]);
         assert_eq!(users.apps(0), root.join("data"), "the owner's apps are where the system has always kept them");
-        clear(&users.app_caches().unwrap(), &mut quiet).unwrap();
+        clear(&users.app_caches(&[]).unwrap(), &mut quiet).unwrap();
         for user in [0, 10] {
             let app = users.apps(user).join("com.example.notes");
             let early = users.apps_early(user).join("com.example.notes");
@@ -1195,7 +1236,7 @@ mod tests {
     fn on_the_phone_every_apps_data_goes_and_the_users_own_files_stay() {
         let root = scratch("app-data");
         let users = users_at(&root);
-        let (paths, own) = users.app_data().unwrap();
+        let (paths, own) = users.app_data(&[]).unwrap();
         clear(&paths, &mut quiet).unwrap();
         forget_cache_inodes(&own).unwrap();
         for user in [0, 10] {

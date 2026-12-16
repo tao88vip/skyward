@@ -418,6 +418,8 @@ pub fn device(dir: &Path, name: &str, slot: Slot) -> PathBuf {
 pub enum Place {
     /// One of a pair, a partition in each slot.
     Slotted,
+    /// A fixed partition on a non-A/B phone, named without a slot suffix.
+    Fixed,
     /// A partition the phone has once: super.
     Single,
     /// A logical partition in super, of the slot the phone runs from.
@@ -502,6 +504,11 @@ pub fn targets(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[Stri
             for name in kind.partitions() {
                 if slotted(name)? {
                     found.push(Target { name: name.to_string(), place: Place::Slotted, likely: true });
+                } else {
+                    let path = dir.join(name);
+                    if path.try_exists().with_context(|| format!("look for {}", path.display()))? {
+                        found.push(Target { name: name.to_string(), place: Place::Fixed, likely: true });
+                    }
                 }
             }
             if let Some(first) = named.and_then(|named| found.iter().position(|t| t.name == named)) {
@@ -543,7 +550,7 @@ pub fn candidates(targets: Vec<Target>, needs: u64, dir: &Path, held: impl Fn(&P
     let offered = |target: Target| -> Result<Candidate> {
         let capacity = match target.place {
             Place::Slotted => held(&device(dir, &target.name, Slot::A))?.min(held(&device(dir, &target.name, Slot::B))?),
-            Place::Single => held(&dir.join(&target.name))?,
+            Place::Fixed | Place::Single => held(&dir.join(&target.name))?,
             Place::Logical => rooms.iter().find(|(name, _)| *name == target.name).with_context(|| format!("super lists no {}", target.name))?.1,
         };
         Ok(Candidate { target, capacity, fits: needs <= capacity })
@@ -1148,6 +1155,21 @@ mod tests {
         let err = candidates(vec![target("product", Place::Logical)], 1, dir.path(), held, &rooms).unwrap_err();
         assert!(err.to_string().contains("super lists no product"), "{err:#}");
         assert!(candidates(vec![target("dtbo", Place::Slotted)], 1, dir.path(), held, &rooms).is_err(), "a slot whose partition does not read");
+    }
+
+    #[test]
+    fn a_non_ab_phone_offers_fixed_partitions() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size) in [("boot", 65536), ("recovery", 65536), ("dtbo", 16384), ("vbmeta", 4096)] {
+            partition(dir.path(), name, size);
+        }
+        let kind = ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery };
+        let found = targets(kind, Some("recovery"), dir.path(), &[]).unwrap();
+        assert_eq!(names(&found), [("recovery", Place::Fixed), ("boot", Place::Fixed)]);
+        let held = |path: &Path| Ok(std::fs::metadata(path).with_context(|| format!("look at {}", path.display()))?.len());
+        let offered = candidates(found, 32768, dir.path(), held, &[]).unwrap();
+        assert_eq!(offered.len(), 2);
+        assert!(offered.iter().all(|c| c.capacity == 65536 && c.fits));
     }
 
     fn flash_all(image: &[u8], devices: &[PathBuf]) -> Result<Vec<(u64, u64)>> {

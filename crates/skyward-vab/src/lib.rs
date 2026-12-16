@@ -264,6 +264,13 @@ impl Update {
 }
 
 pub fn snapshot_state() -> Result<SnapshotState> {
+    snapshot_state_for(current_slot()?)
+}
+
+fn snapshot_state_for(slot: Option<Slot>) -> Result<SnapshotState> {
+    if slot.is_none() {
+        return Ok(SnapshotState::None);
+    }
     if !skyward_block::mount::is_mount_point(Path::new(METADATA))? {
         return Ok(SnapshotState::Unknown);
     }
@@ -503,5 +510,10 @@ mod tests {
         assert_eq!(update(UpdateState::Unverified, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::Unconfirmed));
         assert_eq!(update(UpdateState::Merging, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::Merging));
         assert_eq!(update(UpdateState::MergeFailed, Some(Slot::A)).holds_wipe(Slot::B), Some(Hold::MergeFailed));
+    }
+
+    #[test]
+    fn a_non_ab_phone_has_no_virtual_snapshot_state() {
+        assert_eq!(snapshot_state_for(None).unwrap(), SnapshotState::None);
     }
 }

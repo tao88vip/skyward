@@ -39,23 +39,43 @@ impl std::fmt::Display for Unmounted {
 impl std::error::Error for Unmounted {}
 
 /// The installed system's rules for labeling files, from each partition of
-/// `slot` that keeps some: every one of those partitions the slot has must
-/// be mounted, and the system's own are always there.
-pub fn rule_files(slot: Slot) -> Result<Vec<PathBuf>> {
-    let bases = skyward_vab::slot_bases(slot)?;
-    let mounted: Vec<PathBuf> = skyward_vab::mounted_partitions(slot)?.into_iter().map(|m| m.mount_point).collect();
+/// `slot` (or fixed partition on a non-A/B phone) that keeps some: every
+/// one of those partitions the phone has must be mounted, and the system's
+/// own are always there.
+pub fn rule_files(slot: Option<Slot>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for (base, file) in RULES {
-        if !bases.iter().any(|b| b == base) {
-            continue;
+    match slot {
+        Some(slot) => {
+            let bases = skyward_vab::slot_bases(slot)?;
+            let mounted: Vec<PathBuf> = skyward_vab::mounted_partitions(slot)?.into_iter().map(|m| m.mount_point).collect();
+            for (base, file) in RULES {
+                if !bases.iter().any(|b| b == base) {
+                    continue;
+                }
+                let point = skyward_vab::mount_point(base);
+                if !mounted.contains(&point) {
+                    return Err(Unmounted(base.into()).into());
+                }
+                let path = point.join(file);
+                if path.exists() {
+                    found.push(path);
+                }
+            }
         }
-        let point = skyward_vab::mount_point(base);
-        if !mounted.contains(&point) {
-            return Err(Unmounted(base.into()).into());
-        }
-        let path = point.join(file);
-        if path.exists() {
-            found.push(path);
+        None => {
+            for (base, file) in RULES {
+                if !Path::new(skyward_block::BY_NAME).join(base).exists() {
+                    continue;
+                }
+                let point = skyward_vab::mount_point(base);
+                if !skyward_block::mount::is_mount_point(&point)? {
+                    return Err(Unmounted(base.into()).into());
+                }
+                let path = point.join(file);
+                if path.exists() {
+                    found.push(path);
+                }
+            }
         }
     }
     let system = skyward_vab::mount_point("system").join(RULES[0].1);

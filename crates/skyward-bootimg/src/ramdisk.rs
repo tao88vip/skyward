@@ -1,10 +1,15 @@
 use anyhow::{bail, Context, Result};
 use cpio::{NewcBuilder, NewcReader};
+#[cfg(unix)]
 use std::ffi::{CString, OsStr};
+#[cfg(unix)]
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -27,9 +32,13 @@ const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
 const S_IFLNK: u32 = 0o120000;
+#[cfg(unix)]
 const S_IFCHR: u32 = 0o020000;
+#[cfg(unix)]
 const S_IFBLK: u32 = 0o060000;
+#[cfg(unix)]
 const S_IFIFO: u32 = 0o010000;
+#[cfg(unix)]
 const S_IFSOCK: u32 = 0o140000;
 
 /// The permissions a stock ramdisk gives its links, such as the commands
@@ -46,14 +55,38 @@ impl Entry {
 /// device numbers exactly as the archive had them.
 pub struct Ramdisk {
     pub entries: Vec<Entry>,
+    pub compression: Compression,
+}
+
+/// How the initramfs bytes are compressed around the newc archive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compression {
+    #[default]
+    Lz4Legacy,
+    Lz4Frame,
+    Gzip,
 }
 
 impl Ramdisk {
-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
-    /// boot images carry.
+    /// Unpack an LZ4 (legacy or standard framing) or gzip compressed newc
+    /// archive, as Android boot images carry.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
         let mut cpio = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+        let compression = match compressed {
+            [0x02, 0x21, 0x4c, 0x18, ..] => {
+                lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+                Compression::Lz4Legacy
+            }
+            [0x1f, 0x8b, ..] => {
+                flate2::read::MultiGzDecoder::new(compressed).read_to_end(&mut cpio).context("gzip decode")?;
+                Compression::Gzip
+            }
+            [0x04, 0x22, 0x4d, 0x18, ..] => {
+                lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+                Compression::Lz4Frame
+            }
+            _ => bail!("the ramdisk is not LZ4 or gzip compressed"),
+        };
         let mut entries = Vec::new();
         let mut rest = Cursor::new(cpio.as_slice());
         loop {
@@ -77,14 +110,25 @@ impl Ramdisk {
             entries.push(entry);
             rest = r.finish().context("cpio entry end")?;
         }
-        Ok(Ramdisk { entries })
+        Ok(Ramdisk { entries, compression })
     }
 
-    /// Pack as a newc archive compressed the way AOSP packs boot ramdisks,
-    /// with the reference `lz4` tool in legacy framing (the kernel's initramfs
-    /// unpacker reads no other LZ4 framing) at its highest compression.
+    /// Pack as a newc archive in the same compression the ramdisk came in.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        lz4_tool(&self.archive()?)
+        let cpio = self.archive()?;
+        match self.compression {
+            Compression::Lz4Legacy => lz4_tool_or_in_process(&cpio),
+            Compression::Lz4Frame => {
+                let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+                encoder.write_all(&cpio).context("lz4 encode")?;
+                encoder.finish().context("finish lz4")
+            }
+            Compression::Gzip => {
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(&cpio).context("gzip encode")?;
+                encoder.finish().context("finish gzip")
+            }
+        }
     }
 
     /// Pack as a newc archive, uncompressed.
@@ -122,6 +166,7 @@ impl Ramdisk {
     /// everything in it is in. Where a file is already there, the entry is
     /// made anew, where the kernel writes over it, so that a program
     /// running from that file is left alone.
+    #[cfg(unix)]
     pub fn unpack(&self, root: &Path) -> Result<()> {
         for e in &self.entries {
             let path = root.join(&e.name);
@@ -192,11 +237,13 @@ fn root_entry(name: &str, mode: u32, data: Vec<u8>) -> Entry {
     Entry { name: name.to_string(), mode, uid: 0, gid: 0, mtime: 0, nlink, dev: (0, 0), rdev: (0, 0), data }
 }
 
+#[cfg(unix)]
 fn c_path(path: &Path) -> Result<CString> {
     CString::new(path.as_os_str().as_bytes()).context("a NUL in the path")
 }
 
 /// One entry of [`Ramdisk::unpack`] at `path`.
+#[cfg(unix)]
 fn unpack(e: &Entry, path: &Path) -> Result<()> {
     let kind = e.mode & S_IFMT;
     let mode = e.mode & 0o7777;
@@ -243,6 +290,7 @@ fn unpack(e: &Entry, path: &Path) -> Result<()> {
 
 /// Give `path` itself, a link or not, `mtime` as the time it was last
 /// changed and read.
+#[cfg(unix)]
 fn set_time(path: &Path, mtime: u32) -> Result<()> {
     let at = libc::timespec { tv_sec: mtime as libc::time_t, tv_nsec: 0 };
     let times = [at, at];
@@ -275,13 +323,19 @@ pub fn lz4_legacy(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = Command::new("lz4")
+/// Use the reference `lz4` tool at its highest compression where it is
+/// installed, and compress in process otherwise.
+fn lz4_tool_or_in_process(input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = match Command::new("lz4")
         .args(["-l", "-12", "--favor-decSpeed", "-c"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .context("run lz4 (install it, e.g. `brew install lz4`)")?;
+    {
+        Ok(child) => child,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(lz4_legacy(input)),
+        Err(err) => return Err(err).context("run lz4"),
+    };
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let input = input.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
@@ -299,7 +353,7 @@ mod tests {
 
     #[test]
     fn round_trip_keeps_metadata() {
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk { entries: Vec::new(), compression: Compression::default() };
         rd.add("system/bin/recovery", 0o750, b"binary".to_vec()).unwrap();
         rd.entries.push(Entry {
             name: "dev/console".into(),
@@ -321,16 +375,29 @@ mod tests {
         assert!(rd.add("system/bin/recovery", 0o644, Vec::new()).is_err());
     }
 
-    /// What the reference `lz4` tool unpacks `packed` to.
-    fn unpacked_by_the_tool(packed: &[u8]) -> Vec<u8> {
-        let mut child = Command::new("lz4").args(["-d", "-c"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    #[test]
+    fn a_gzip_ramdisk_is_written_back_as_gzip() {
+        let mut original = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut archive = Ramdisk { entries: Vec::new(), compression: Compression::Gzip };
+        archive.add("init", 0o750, b"program".to_vec()).unwrap();
+        original.write_all(&archive.archive().unwrap()).unwrap();
+        let packed = original.finish().unwrap();
+        let read = Ramdisk::decode(&packed).unwrap();
+        assert_eq!(read.compression, Compression::Gzip);
+        assert_eq!(read.find("init").unwrap().data, b"program");
+        assert_eq!(read.encode().unwrap()[..2], [0x1f, 0x8b]);
+    }
+
+    /// What the reference `lz4` tool unpacks `packed` to, where it is installed.
+    fn unpacked_by_the_tool(packed: &[u8]) -> Option<Vec<u8>> {
+        let mut child = Command::new("lz4").args(["-d", "-c"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
         let mut stdin = child.stdin.take().unwrap();
         let input = packed.to_vec();
         let writer = std::thread::spawn(move || stdin.write_all(&input));
         let out = child.wait_with_output().unwrap();
         writer.join().unwrap().unwrap();
         assert!(out.status.success(), "lz4 -d exited with {}", out.status);
-        out.stdout
+        Some(out.stdout)
     }
 
     #[test]
@@ -340,7 +407,9 @@ mod tests {
         let packed = lz4_legacy(&input);
         assert_eq!(packed[..4], [0x02, 0x21, 0x4c, 0x18]);
         assert!(packed.len() < input.len());
-        assert_eq!(unpacked_by_the_tool(&packed), input, "the reference tool reads it");
+        if let Some(unpacked) = unpacked_by_the_tool(&packed) {
+            assert_eq!(unpacked, input, "the reference tool reads it");
+        }
         let mut back = Vec::new();
         lz4_flex::frame::FrameDecoder::new(packed.as_slice()).read_to_end(&mut back).unwrap();
         assert_eq!(back, input);
@@ -348,17 +417,19 @@ mod tests {
 
     #[test]
     fn a_stream_after_the_vendor_ramdisk_is_read_on_into() {
-        let mut vendor = Ramdisk { entries: Vec::new() };
+        let mut vendor = Ramdisk { entries: Vec::new(), compression: Compression::default() };
         vendor.add("lib/modules/ufs_qcom.ko", 0o644, b"module".to_vec()).unwrap();
-        let mut ours = Ramdisk { entries: Vec::new() };
+        let mut ours = Ramdisk { entries: Vec::new(), compression: Compression::default() };
         ours.add("init", 0o750, b"program".to_vec()).unwrap();
         let joined = [vendor.encode().unwrap(), lz4_legacy(&ours.archive().unwrap())].concat();
-        assert_eq!(unpacked_by_the_tool(&joined), [vendor.archive().unwrap(), ours.archive().unwrap()].concat(), "both archives, one after the other");
+        if let Some(unpacked) = unpacked_by_the_tool(&joined) {
+            assert_eq!(unpacked, [vendor.archive().unwrap(), ours.archive().unwrap()].concat(), "both archives, one after the other");
+        }
     }
 
     #[test]
     fn a_link_is_kept_as_a_link_to_its_target() {
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk { entries: Vec::new(), compression: Compression::default() };
         rd.add("system/bin/recovery", 0o750, b"binary".to_vec()).unwrap();
         rd.link("system/bin/zstd", "recovery").unwrap();
         rd.link("sbin/sh", "/system/bin/sh").unwrap();
@@ -372,12 +443,14 @@ mod tests {
     }
 
     /// An entry owned by whoever runs the tests, who can give it that owner.
+    #[cfg(unix)]
     fn mine(name: &str, mode: u32, data: &[u8]) -> Entry {
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Entry { name: name.into(), mode, uid, gid, mtime: 1_500_000_000, nlink: 1, dev: (0, 0), rdev: (0, 0), data: data.to_vec() }
     }
 
     #[test]
+    #[cfg(unix)]
     fn unpacking_over_an_archive_unpacked_before_follows_the_kernel() {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let dir = tempfile::tempdir().unwrap();
@@ -401,6 +474,7 @@ mod tests {
                 mine("system/bin/init", S_IFREG | 0o750, b"new program"),
                 mine("system/bin/pipe", S_IFIFO | 0o600, b""),
             ],
+            compression: Compression::default(),
         };
         rd.unpack(root).unwrap();
         let meta = |name: &str| fs::symlink_metadata(root.join(name)).unwrap();
@@ -421,18 +495,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_folder_with_files_in_it_keeps_its_place() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("lib")).unwrap();
         fs::write(dir.path().join("lib/modules.load"), b"").unwrap();
-        let rd = Ramdisk { entries: vec![mine("lib", S_IFREG | 0o644, b"a file")] };
+        let rd = Ramdisk {
+            entries: vec![mine("lib", S_IFREG | 0o644, b"a file")],
+            compression: Compression::default(),
+        };
         assert!(rd.unpack(dir.path()).is_err());
         assert!(dir.path().join("lib/modules.load").exists());
     }
 
     #[test]
     fn a_link_already_there_is_pointed_anew_keeping_the_rest_of_its_entry() {
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk { entries: Vec::new(), compression: Compression::default() };
         rd.add("system/bin/ziptool", 0o755, b"binary".to_vec()).unwrap();
         rd.entries.push(Entry {
             name: "system/bin/unzip".into(),

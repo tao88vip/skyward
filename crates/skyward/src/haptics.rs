@@ -69,7 +69,10 @@ impl Haptics {
                 Click::Samples { data: made(hz), rate: RATE }
             }
         };
-        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
+        let ticks = match cfg.ticks {
+            Some(id) => Click::Kept(id),
+            None => Click::Samples { data: ticks(hz), rate: TICKS_RATE },
+        };
         Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
     }
 
@@ -82,7 +85,11 @@ impl Haptics {
     /// The ticks of the screen going off, as strong as the phone's own
     /// system plays them whatever the slider says. Gives how long they play.
     pub fn ticks(&mut self) -> Result<Duration> {
-        self.start(true, TICKS_STRENGTH)
+        let strength = match self.ticks {
+            Click::Kept(_) => self.strength.strongest,
+            Click::Samples { .. } => TICKS_STRENGTH,
+        };
+        self.start(true, strength)
     }
 
     /// Play the ticks, or else the click, at `share` of its full strength,

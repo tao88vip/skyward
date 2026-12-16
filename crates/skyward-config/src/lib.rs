@@ -1065,4 +1065,24 @@ mod tests {
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
     }
+
+    #[test]
+    fn parses_crux() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/crux.toml")).unwrap();
+        assert_eq!(cfg.device.codename, "crux");
+        assert!(!cfg.device.ab);
+        assert_eq!((cfg.display.width, cfg.display.height, cfg.display.density, cfg.display.diagonal), (1080, 2340, 440, Some(6.39)));
+        assert_eq!(cfg.modules.sources, ["vendor"]);
+        assert_eq!(cfg.firmware.as_ref().map(|f| f.partition.as_str()), Some("modem"));
+        assert_eq!(cfg.partitions.mounted, ["persist"]);
+        assert_eq!(cfg.services[0].path, "/vendor/bin/qseecomd");
+        assert_eq!(cfg.services[0].ready_nodes, ["/dev/qseecom", "/dev/ion"]);
+        let wlan = cfg.wlan.expect("the Mi 9 Pro 5G's WLAN is described");
+        assert_eq!(wlan.modules, ["qca_cld3_wlan"]);
+        assert_eq!(wlan.service, "android.hardware.wifi.supplicant@1.3::ISupplicant/default");
+        assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
+        let haptics = cfg.haptics.expect("the Mi 9 Pro 5G's motor is described");
+        assert_eq!((haptics.click, haptics.ticks), (Some(2), Some(4)));
+        assert!(cfg.stock.is_none(), "no official package exposes its stock recovery image");
+    }
 }

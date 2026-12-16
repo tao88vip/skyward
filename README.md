@@ -112,6 +112,7 @@ waits to be merged, super and the logical partitions in it are not flashed.
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 | Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+| Xiaomi Mi 9 Pro 5G | `crux` | V13.0.1.0.RFXCNXM (Android 11) |
 
 ### 🚧 Under construction
 

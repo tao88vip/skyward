@@ -3,6 +3,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
+pub mod panel;
+
 /// Recovery ramdisk files Skyward reads, adds or changes, as archive paths
 /// (they sit under `/` once the kernel unpacks the ramdisk).
 pub mod ramdisk {
@@ -387,6 +389,9 @@ pub struct Service {
     /// something to wait for holds up the ones after it.
     #[serde(default)]
     pub ready_property: Option<String>,
+    /// Device nodes the program creates once it is ready for the rest.
+    #[serde(default)]
+    pub ready_nodes: Vec<String>,
     /// A service the program registers with the phone's service directory
     /// once it is ready.
     #[serde(default)]
@@ -552,7 +557,10 @@ impl DeviceConfig {
             ensure!(!name.is_empty() && !name.contains('/'), "[partitions] mounted: {name} is not a partition's name");
         }
         for s in cfg.services.iter().filter(|s| s.oneshot) {
-            let waits = s.ready_property.is_some() || s.ready_service.is_some() || s.ready_hardware_service.is_some();
+            let waits = s.ready_property.is_some()
+                || !s.ready_nodes.is_empty()
+                || s.ready_service.is_some()
+                || s.ready_hardware_service.is_some();
             ensure!(
                 !waits && s.registers.is_empty(),
                 "[[service]] {}: a program run once is ready when it ends, and registers nothing",
@@ -560,6 +568,15 @@ impl DeviceConfig {
             );
         }
         for s in &cfg.services {
+            for node in &s.ready_nodes {
+                let path = Path::new(node);
+                let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
+                ensure!(
+                    from_the_top(path) && plain && path.file_name().is_some(),
+                    "[[service]] {}: ready_nodes: {node} is not an absolute path",
+                    s.path
+                );
+            }
             ensure!(s.user.is_none() || !s.groups.is_empty(), "[[service]] {}: a program given a user is given its group too", s.path);
             for name in s.user.iter().chain(&s.groups) {
                 ensure!(!name.is_empty() && !name.contains(char::is_whitespace), "[[service]] {}: {name:?} is not an account's name", s.path);

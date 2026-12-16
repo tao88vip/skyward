@@ -73,6 +73,7 @@ fn program(path: &str, libraries: &[&str], user: &str, groups: &[&str]) -> Servi
         libraries: strings(libraries),
         oneshot: false,
         ready_property: None,
+        ready_nodes: Vec::new(),
         ready_service: None,
         registers: Vec::new(),
         ready_hardware_service: None,

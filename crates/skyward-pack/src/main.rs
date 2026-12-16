@@ -174,9 +174,12 @@ fn main() -> Result<()> {
             // against the one stored on the phone: the stock recovery set
             // the bar the built recovery has to keep up with, as an index
             // below it is refused as a rollback even unlocked.
-            let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
+            let stock_bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
+            let rollback_index = avb::stock_rollback_index(&stock_bytes)
                 .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
+            let inherited = avb::inherited_properties(&stock_bytes)
+                .with_context(|| format!("read AVB property descriptors of {}", stock.display()))?;
+            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index, &inherited)?)
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;

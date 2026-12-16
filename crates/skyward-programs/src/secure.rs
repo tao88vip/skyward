@@ -410,6 +410,7 @@ fn started(phone: &Phone, program: &Program, ready: Ready, registers: Vec<String
         libraries: libraries_of(&program.path, phone.bundle.as_deref()),
         oneshot: false,
         ready_property,
+        ready_nodes: Vec::new(),
         ready_service,
         registers,
         ready_hardware_service,

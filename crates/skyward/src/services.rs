@@ -26,6 +26,7 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 /// How long a program gets to become what it says it will be.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_POLL: Duration = Duration::from_millis(100);
+const NODE_SETTLE: Duration = Duration::from_secs(1);
 
 /// Where the kernel says the highest capability it knows.
 const CAP_LAST_CAP: &str = "/proc/sys/kernel/cap_last_cap";
@@ -379,29 +380,31 @@ fn set_capabilities(mask: u64) -> io::Result<()> {
 
 /// Wait until the program has what it says it will be ready with.
 fn ready(s: &Service) -> Result<()> {
-    let waited_on = match (&s.ready_property, &s.ready_service, &s.ready_hardware_service) {
-        (Some(p), _, _) => format!("set no {p}"),
-        (_, Some(n), _) => format!("registered no {n}"),
-        (_, _, Some(n)) => format!("registered no {n}"),
-        _ => return Ok(()),
+    let nodes = !s.ready_nodes.is_empty();
+    if s.ready_property.is_none() && !nodes && s.ready_service.is_none() && s.ready_hardware_service.is_none() {
+        return Ok(());
+    }
+    let waited_on = match (&s.ready_property, nodes, &s.ready_service, &s.ready_hardware_service) {
+        (Some(p), _, _, _) => format!("set no {p}"),
+        (_, true, _, _) => format!("made none of {:?}", s.ready_nodes),
+        (_, _, Some(n), _) => format!("registered no {n}"),
+        (_, _, _, Some(n)) => format!("registered no {n}"),
+        _ => unreachable!("the program has something to be ready with"),
     };
     let until = Instant::now() + READY_TIMEOUT;
     loop {
-        if let Some(name) = &s.ready_property
-            && skyward_sys::prop(name).is_some_and(|v| !v.is_empty())
-        {
-            return Ok(());
-        }
+        let property = s.ready_property.as_ref().is_none_or(|name| skyward_sys::prop(name).is_some_and(|v| !v.is_empty()));
+        let made = s.ready_nodes.iter().all(|node| Path::new(node).exists());
         // Either directory may itself be starting again, and until it
         // answers nothing can be looked up in it.
-        if let Some(name) = &s.ready_service
-            && registered(name)
-        {
-            return Ok(());
-        }
-        if let Some(name) = &s.ready_hardware_service
-            && registered_hardware(name)
-        {
+        let service = s.ready_service.as_ref().is_none_or(|name| registered(name));
+        let hardware = s.ready_hardware_service.as_ref().is_none_or(|name| registered_hardware(name));
+        if property && made && service && hardware {
+            if nodes {
+                thread::sleep(NODE_SETTLE);
+                let changed = skyward_sys::ueventd::apply()?;
+                skyward_sys::kmsg(&format!("{changed} device nodes given the owner their phone describes after {} started", s.path))?;
+            }
             return Ok(());
         }
         if Instant::now() >= until {

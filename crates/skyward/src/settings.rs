@@ -127,6 +127,7 @@ fn with_metadata<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     if mount::is_mount_point(at)? {
         return work();
     }
+    fs::create_dir_all(at).with_context(|| format!("make {METADATA}"))?;
     mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)?;
     let done = work();
     mount::umount(at)?;

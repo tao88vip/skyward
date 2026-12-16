@@ -753,11 +753,13 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for file in &cfg.firmware {
             place(file)?;
         }
-        for path in skyward_modules::load(modules, &cfg.modules)? {
-            skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+        if !Path::new("/dev/wlan").exists() {
+            for path in skyward_modules::load(modules, &cfg.modules)? {
+                skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+            }
         }
         for w in &cfg.writes {
-            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+            fs::write(&w.path, control_bytes(&w.path, &w.value)).with_context(|| format!("write {} to {}", w.value, w.path))?;
         }
     }
     let until = Instant::now() + INTERFACE_WAIT;
@@ -777,6 +779,16 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
             Err(_) => thread::sleep(INTERFACE_POLL),
         }
     }
+}
+
+/// The bytes a driver's control file takes. Qualcomm's qcacld driver reads
+/// exactly three bytes and expects `ON\0` or `OFF`.
+fn control_bytes(path: &str, value: &str) -> Vec<u8> {
+    let mut bytes = value.as_bytes().to_vec();
+    if path == "/dev/wlan" && matches!(value, "ON" | "OFF") {
+        bytes.resize(3, 0);
+    }
+    bytes
 }
 
 /// Whether what the driver answered says it has the interface but is not

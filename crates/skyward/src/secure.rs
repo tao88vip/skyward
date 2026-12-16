@@ -105,17 +105,36 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
         fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
     }
     std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
-    let driver = Path::new(HARDWARE_DRIVER);
-    if !driver.exists() {
-        std::os::unix::fs::symlink(HARDWARE_DRIVER_NODE, driver)
-            .with_context(|| format!("point {HARDWARE_DRIVER} at {HARDWARE_DRIVER_NODE}"))?;
+    let binderfs = Path::new("/dev/binderfs");
+    if !skyward_block::mount::is_mount_point(binderfs)? {
+        fs::create_dir_all(binderfs).with_context(|| format!("make {}", binderfs.display()))?;
+        skyward_block::mount::mount(Path::new("binder"), binderfs, "binder", &[])
+            .with_context(|| format!("mount binderfs on {}", binderfs.display()))?;
+    }
+    for (driver, node) in [
+        (HARDWARE_DRIVER, HARDWARE_DRIVER_NODE),
+        ("/dev/binder", "/dev/binderfs/binder"),
+        ("/dev/vndbinder", "/dev/binderfs/vndbinder"),
+    ] {
+        let driver = Path::new(driver);
+        if !driver.exists() {
+            match fs::remove_file(driver) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("take away stale {}", driver.display())),
+            }
+            std::os::unix::fs::symlink(node, driver).with_context(|| format!("point {} at {node}", driver.display()))?;
+        }
     }
     // The system's own init opens the driver to every program, as it does
     // /dev/binder; a recovery's, which uses none of it, leaves it root's
     // alone, and the directory and the services that register with it run
     // as the users their init scripts name.
-    fs::set_permissions(driver, std::os::unix::fs::PermissionsExt::from_mode(0o666))
-        .with_context(|| format!("open {HARDWARE_DRIVER} to every program"))?;
+    for node in ["binder", "hwbinder", "vndbinder"] {
+        let path = binderfs.join(node);
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666))
+            .with_context(|| format!("open {} to every program", path.display()))?;
+    }
     let from = Path::new(SERVICE_LABELS);
     let into = Path::new(RECOVERY_LABELS).join(from.file_name().expect("a named file"));
     fs::create_dir_all(RECOVERY_LABELS).with_context(|| format!("make {RECOVERY_LABELS}"))?;
@@ -167,18 +186,30 @@ pub fn libraries() -> Result<Option<PathBuf>> {
 /// bundle the phone does not carry gives nothing; one already open is left
 /// as it is.
 fn bundle(name: &str) -> Result<Option<PathBuf>> {
-    let at = Path::new(BUNDLE_MOUNT).join(name);
-    if skyward_block::mount::is_mount_point(&at)? {
-        return Ok(Some(at));
+    // Android 11 installs the current VNDK as com.android.vndk.current,
+    // while the property it came from names a numbered interface.
+    let alias = name.strip_prefix("com.android.vndk.v").map(|_| "com.android.vndk.current");
+    for name in std::iter::once(name).chain(alias) {
+        let at = Path::new(BUNDLE_MOUNT).join(name);
+        if skyward_block::mount::is_mount_point(&at)? {
+            return Ok(Some(at));
+        }
+        for dir in BUNDLE_DIRS {
+            let extracted = Path::new(dir).join(name);
+            if extracted.is_dir() && extracted.join("apex_manifest.pb").is_file() {
+                return Ok(Some(extracted));
+            }
+            let file = Path::new(dir).join(format!("{name}.apex"));
+            if file.is_file() {
+                let (offset, length) = image(&file)?;
+                let device = skyward_block::loopdev::attach(&file, offset, length)?;
+                fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
+                skyward_block::mount::mount_ro(&device, &at)?;
+                return Ok(Some(at));
+            }
+        }
     }
-    let Some(file) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(format!("{name}.apex"))).find(|p| p.is_file()) else {
-        return Ok(None);
-    };
-    let (offset, length) = image(&file)?;
-    let device = skyward_block::loopdev::attach(&file, offset, length)?;
-    fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-    skyward_block::mount::mount_ro(&device, &at)?;
-    Ok(Some(at))
+    Ok(None)
 }
 
 /// Where the filesystem lies inside a bundle.

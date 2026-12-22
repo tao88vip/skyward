@@ -6,6 +6,21 @@ English | [简体中文](README.zh-CN.md)
 
 Skyward is a recovery written in Rust, from scratch.
 
+> [!WARNING]
+> This repository is an unofficial research fork for learning and device
+> testing. It provides no stability, compatibility, maintenance, or update
+> guarantee, and flashing may cause data loss or make a device unbootable.
+> Before changing any partition, back up every partition that may be written.
+> See [DISCLAIMER.md](DISCLAIMER.md), [FORK_NOTICE.md](FORK_NOTICE.md) and
+> [SECURITY.md](SECURITY.md).
+> See [FEATURES_SHENG.md](FEATURES_SHENG.md) for `sheng`'s exact support and
+> test status.
+>
+> The `sheng-support` branch (`v0.6.1` adaptation for HyperOS 4 / Android 17)
+> was developed with Antigravity (Gemini Neon). AI-assisted contributions are
+> listed in [CONTRIBUTORS.md](CONTRIBUTORS.md); Shimakaze is responsible for
+> testing on the physical device and for the resulting feedback.
+
 <p align="center">
   <img src="assets/home.png" width="30%" alt="Home">
   <img src="assets/settings-dark.png" width="30%" alt="Settings in dark mode">
@@ -112,6 +127,7 @@ waits to be merged, super and the logical partitions in it are not flashed.
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 | Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+| Xiaomi Pad 6S Pro 12.4 | `sheng` | OS4.0.4.0.XNXCNXM (Android 17) |
 
 ### 🚧 Under construction
 
@@ -146,10 +162,16 @@ not been verified.
 ## Installing Skyward
 
 Skyward needs an unlocked bootloader. Download the zip for your phone from
-[Releases](https://github.com/kirklin/skyward/releases), where each shows as the
-phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
-`SHA256SUMS`, unzip it, and flash the image inside to the recovery partition of
-the slot the phone runs from, with the phone in fastboot mode:
+[this fork's Releases](https://github.com/tao88vip/skyward/releases), where each
+shows as the phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check
+it against `SHA256SUMS`, unzip it, and flash the image inside to the recovery
+partition of the slot the phone runs from, with the phone in fastboot mode:
+
+> [!CAUTION]
+> Before flashing, restoring, formatting or wiping a partition, make and verify
+> a backup of the corresponding stock partition. The author and contributors
+> accept no liability for data loss, device damage or other loss. See
+> [DISCLAIMER.md](DISCLAIMER.md).
 
 ```sh
 unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip

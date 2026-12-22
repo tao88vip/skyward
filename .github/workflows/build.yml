@@ -40,10 +40,15 @@ jobs:
       - name: Hold the tag against the workspace's version
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
-            exit 1
-          fi
+          # A device suffix may follow the version, as in v0.6.1-sheng,
+          # for a release built for one device alone.
+          case "$GITHUB_REF_NAME" in
+            "v$version"|"v$version"-*) ;;
+            *)
+              echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
+              exit 1
+              ;;
+          esac
 
   check:
     name: Lint and test

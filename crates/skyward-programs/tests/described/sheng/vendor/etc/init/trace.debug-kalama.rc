@@ -1,0 +1,53 @@
+on property:ro.mi.os.logs.romtype=normal-test
+    setprop vendor.trace.on 1
+    
+on property:ro.mi.os.logs.romtype=trial
+    setprop vendor.trace.on 1
+    
+on property:vendor.all.modules.ready=1 && property:ro.debuggable=1 && property:vendor.trace.on=1
+      mkdir /sys/kernel/tracing/instances/stability_trace 0755
+      write /sys/kernel/tracing/instances/stability_trace/buffer_size_kb 20480
+
+      # timer
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/timer_expire_entry/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/timer_expire_exit/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/hrtimer_cancel/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/hrtimer_expire_entry/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/hrtimer_expire_exit/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/hrtimer_init/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/timer/hrtimer_start/enable 1
+
+      #enble FTRACE for softirq events
+      write /sys/kernel/tracing/instances/stability_trace/events/irq/enable 1
+
+      #enble FTRACE for Workqueue events
+      write /sys/kernel/tracing/instances/stability_trace/events/workqueue/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/workqueue/workqueue_execute_start/enable 1
+
+      # schedular
+      # write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_cpu_hotplug/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_migrate_task/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_pi_setprio/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_switch/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_wakeup/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/sched/sched_wakeup_new/enable 1
+
+      # clock
+      write /sys/kernel/tracing/instances/stability_trace/events/power/clock_set_rate/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/power/clock_enable/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/power/clock_disable/enable 1
+      write /sys/kernel/tracing/instances/stability_trace/events/power/cpu_frequency/enable 1
+
+      # regulator
+      write /sys/kernel/tracing/instances/stability_trace/events/regulator/enable 1
+
+      # fastrpc
+      write /sys/kernel/tracing/instances/stability_trace/events/fastrpc/enable 1
+
+      #ufs
+      #write /sys/kernel/tracing/instances/stability_trace/events/block/enable 1
+      #write /sys/kernel/tracing/instances/stability_trace/events/scsi/enable 1
+      #write /sys/kernel/tracing/instances/stability_trace/events/ufs/enable 1
+
+      write /sys/kernel/tracing/instances/stability_trace/tracing_on 1

@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! The libraries a program asks for that its loader finds in none of its
 //! own folders, read from the program and the libraries in tests/loaded,
 //! which the NDK's compiler linked as tests/loaded/build.sh says, laid out

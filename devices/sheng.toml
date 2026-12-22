@@ -1,0 +1,94 @@
+[device]
+codename = "sheng"
+brand = "Xiaomi"
+model = "Xiaomi Pad 6S Pro 12.4"
+ab = true
+soc = { hans = "第二代骁龙®8移动平台", hant = "Snapdragon® 8 Gen 2 行動平台", en = "Snapdragon® 8 Gen 2 Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# Native landscape KMS/DRM preferred mode of the N81A panel.
+width = 3048
+height = 2032
+# ro.sf.lcd_density from the stock OS4 build.
+density = 400
+diagonal = 12.4
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor"]
+# Novatek NT36532 touch driver; modules.dep pulls xiaomi_touch before it.
+load = ["nt36532_touch"]
+
+# The panel's native KMS mode is 3048x2032 landscape while the Novatek
+# digitizer reports 20320x30480 portrait coordinates; swap X/Y then flip
+# the new Y, and skip the stylus input nodes so the finger touchscreen is
+# always selected.
+[touch]
+writes = [{ path = "/proc/xm_htc_sw_reset", value = "1" }]
+swap_xy = true
+flip_y = true
+ignored_devices = ["NVTCapacitivePen", "NVTCapacitivePenM80p", "NVTCapacitivePenP81c"]
+
+# Let the CPUs use their normal governor while recovery is running.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# Stock host-processing binary for the Novatek touch controller.
+[[service]]
+path = "/odm/bin/touch_report_debug"
+libraries = ["/odm/lib64", "/vendor/lib64", "/system/lib64"]
+user = "root"
+groups = ["root", "input", "system"]
+capabilities = ["SYS_NICE"]
+
+# WLAN: WCN7850 driven by qca_cld3_kiwi_v2 over cnss2.
+[wlan]
+modules = ["qca_cld3_kiwi_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+firmware = [
+    { name = "wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/kiwi_v2/wlan_mac.bin", partition = "persist", path = "kiwi_v2/wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# Official HyperOS 4 (Android 17) full OTA used as the recovery ramdisk base.
+[stock]
+version = "OS4.0.4.0.XNXCNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.4.0.XNXCNXM/sheng-ota_full-OS4.0.4.0.XNXCNXM-user-17.0-6200ca6cb6.zip"
+recovery = "e66f7486360d1b1b9386181ae34ea64b17ee3213128e762f07990c1c51983a51"
+
+# Wi-Fi-only tablet: no cellular modemst/fsg/fsc EFS partitions.
+[backup]
+efs = ["persist"]
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/fingerprint",
+    "vendor/fpc",
+    "vendor/goodix",
+]
+
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/diag",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]

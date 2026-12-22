@@ -9,5 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-libc = { workspace = true }
 skyward-sys = { path = "../skyward-sys" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = { workspace = true }

@@ -304,8 +304,8 @@ fn ishtar_s_programs_are_found_as_they_were_started_on_the_phone_and_its_opener_
     assert_eq!(steps.len(), found.len(), "a phone without a weaver");
 }
 
-/// The K60 Pro, a phone of the 13 Ultra's chip and year: it starts the
-/// programs the 13 Ultra does, each as the 13 Ultra's init has it.
+/// The K60 Pro and Pad 6S Pro 12.4, both of the 13 Ultra's chip: they start
+/// the programs the 13 Ultra does, each as the 13 Ultra's init has it.
 #[test]
 fn socrates_s_programs_are_the_13_ultra_s() {
     let found = |codename: &str| {
@@ -314,6 +314,7 @@ fn socrates_s_programs_are_the_13_ultra_s() {
         secure::programs(&steps).into_iter().cloned().collect::<Vec<Started>>()
     };
     assert_eq!(found("socrates"), found("ishtar"));
+    assert_eq!(found("sheng"), found("ishtar"));
 }
 
 /// A phone that carries the libraries its partitions were built against

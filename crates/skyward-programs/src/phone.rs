@@ -212,7 +212,11 @@ impl Phone {
     /// Where the program a script names `path` is started from.
     pub fn started_from(&self, path: &str) -> String {
         match self.within(path) {
-            Some((partition, within)) => partition.mounted.join(within).to_string_lossy().into_owned(),
+            Some((partition, within)) => {
+                let mounted = partition.mounted.to_string_lossy().replace('\\', "/");
+                let mounted = mounted.trim_end_matches('/');
+                if within.is_empty() { mounted.to_string() } else { format!("{mounted}/{within}") }
+            }
             None => path.to_string(),
         }
     }

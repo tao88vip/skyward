@@ -1,7 +1,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::{File, OpenOptions};
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 /// The bootloader message at the start of misc: command[32], status[32],
@@ -346,10 +349,46 @@ fn text(field: &[u8]) -> Result<&str> {
     std::str::from_utf8(&field[..end]).context("not UTF-8")
 }
 
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"));
+        }
+        offset += n as u64;
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "failed to write whole buffer"));
+        }
+        offset += n as u64;
+        buf = &buf[n..];
+    }
+    Ok(())
+}
+
 pub fn read(misc: &Path) -> Result<Bcb> {
     let mut raw = [0u8; SIZE];
     File::open(misc)
-        .and_then(|f| f.read_exact_at(&mut raw, 0))
+        .and_then(|f| read_exact_at(&f, &mut raw, 0))
         .with_context(|| format!("read {}", misc.display()))?;
     Bcb::parse(&raw)
 }
@@ -358,7 +397,7 @@ pub fn read(misc: &Path) -> Result<Bcb> {
 /// instead of a pending command.
 pub fn clear(misc: &Path) -> Result<()> {
     let f = OpenOptions::new().write(true).open(misc).with_context(|| format!("open {}", misc.display()))?;
-    f.write_all_at(&[0u8; SIZE], 0).with_context(|| format!("write {}", misc.display()))?;
+    write_all_at(&f, &[0u8; SIZE], 0).with_context(|| format!("write {}", misc.display()))?;
     f.sync_all().with_context(|| format!("sync {}", misc.display()))
 }
 
@@ -367,9 +406,9 @@ pub fn clear(misc: &Path) -> Result<()> {
 pub fn write(misc: &Path, bcb: &Bcb) -> Result<()> {
     let f = OpenOptions::new().read(true).write(true).open(misc).with_context(|| format!("open {}", misc.display()))?;
     let mut raw = [0u8; SIZE];
-    f.read_exact_at(&mut raw, 0).with_context(|| format!("read {}", misc.display()))?;
+    read_exact_at(&f, &mut raw, 0).with_context(|| format!("read {}", misc.display()))?;
     bcb.lay_over(&mut raw)?;
-    f.write_all_at(&raw, 0).with_context(|| format!("write {}", misc.display()))?;
+    write_all_at(&f, &raw, 0).with_context(|| format!("write {}", misc.display()))?;
     f.sync_all().with_context(|| format!("sync {}", misc.display()))
 }
 
@@ -381,7 +420,7 @@ pub fn wipe_package(misc: &Path, size: u64) -> Result<Vec<u8>> {
     ensure!(size <= room, "a wipe package of {size} bytes is more than the {room} misc keeps one in");
     let mut package = vec![0u8; size as usize];
     File::open(misc)
-        .and_then(|f| f.read_exact_at(&mut package, WIPE_PACKAGE.start))
+        .and_then(|f| read_exact_at(&f, &mut package, WIPE_PACKAGE.start))
         .with_context(|| format!("read the wipe package from {}", misc.display()))?;
     Ok(package)
 }
@@ -392,7 +431,7 @@ pub fn wipe_package(misc: &Path, size: u64) -> Result<Vec<u8>> {
 pub fn forget_memtag_mode(misc: &Path) -> Result<()> {
     let f = OpenOptions::new().write(true).open(misc).with_context(|| format!("open {}", misc.display()))?;
     let empty = [0u8; (MEMTAG_MESSAGE.end - MEMTAG_MESSAGE.start) as usize];
-    f.write_all_at(&empty, MEMTAG_MESSAGE.start).with_context(|| format!("write {}", misc.display()))?;
+    write_all_at(&f, &empty, MEMTAG_MESSAGE.start).with_context(|| format!("write {}", misc.display()))?;
     f.sync_all().with_context(|| format!("sync {}", misc.display()))
 }
 

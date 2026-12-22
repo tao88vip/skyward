@@ -15,7 +15,7 @@ mod decrypt;
 mod filework;
 #[cfg(target_os = "android")]
 mod haptics;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 mod input;
 #[cfg(target_os = "android")]
 mod keys;

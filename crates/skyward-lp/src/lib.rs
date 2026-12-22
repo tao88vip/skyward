@@ -3,7 +3,10 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::mem::size_of;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::Path;
 use zerocopy::byteorder::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -385,6 +388,42 @@ fn align(device: &BlockDevice, sector: u64) -> Result<u64> {
     Ok(aligned / SECTOR_SIZE)
 }
 
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"));
+        }
+        offset += n as u64;
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "failed to write whole buffer"));
+        }
+        offset += n as u64;
+        buf = &buf[n..];
+    }
+    Ok(())
+}
+
 /// Read the metadata for `slot` (0 is _a, 1 is _b) from a super partition
 /// or an image of its start. A damaged primary geometry or metadata copy is
 /// replaced by its backup, and the damage is listed in `damaged`.
@@ -392,7 +431,7 @@ pub fn read(super_dev: &Path, slot: u32) -> Result<Metadata> {
     let file = File::open(super_dev).with_context(|| format!("open {}", super_dev.display()))?;
     let at = |offset: u64, len: usize| -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
-        file.read_exact_at(&mut buf, offset)
+        read_exact_at(&file, &mut buf, offset)
             .with_context(|| format!("read {len} bytes at {offset} in {}", super_dev.display()))?;
         Ok(buf)
     };
@@ -462,11 +501,11 @@ pub fn write(super_dev: &Path, md: &Metadata, slots: &[u32]) -> Result<()> {
     let size = file.seek(SeekFrom::End(0)).with_context(|| format!("find the size of {}", super_dev.display()))?;
     let read = |file: &File, offset: u64, len: usize| -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
-        file.read_exact_at(&mut buf, offset).with_context(|| format!("read {len} bytes at {offset} in {}", super_dev.display()))?;
+        read_exact_at(file, &mut buf, offset).with_context(|| format!("read {len} bytes at {offset} in {}", super_dev.display()))?;
         Ok(buf)
     };
     let put = |file: &File, offset: u64, bytes: &[u8]| -> Result<()> {
-        file.write_all_at(bytes, offset).with_context(|| format!("write {} bytes at {offset} in {}", bytes.len(), super_dev.display()))?;
+        write_all_at(file, bytes, offset).with_context(|| format!("write {} bytes at {offset} in {}", bytes.len(), super_dev.display()))?;
         file.sync_data().with_context(|| format!("flush {}", super_dev.display()))
     };
     let geometry = Geometry::parse(&read(&file, RESERVED_BYTES, GEOMETRY_SIZE as usize)?)

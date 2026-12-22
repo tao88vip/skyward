@@ -767,9 +767,10 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
     }
     // The driver makes its interface before it will take it up: on a cold
     // start it is still handing the chip its firmware, and the open answers
-    // busy until that ends, seconds after the interface appears. Waiting
-    // for the interface alone left the first try to fail, and the screen to
-    // say so until the WLAN was asked for a second time.
+    // busy (or ENODEV while netdev registration is still completing) until
+    // that ends, seconds after the interface appears. Waiting for the
+    // interface alone left the first try to fail, and the screen to say so
+    // until the WLAN was asked for a second time.
     loop {
         match iface::set_up(&cfg.interface, true) {
             Ok(()) => return Ok(()),
@@ -782,7 +783,9 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
 /// Whether what the driver answered says it has the interface but is not
 /// ready to have it taken up yet.
 fn still_coming_up(e: &anyhow::Error) -> bool {
-    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| io.raw_os_error() == Some(libc::EBUSY))
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| matches!(io.raw_os_error(), Some(libc::EBUSY | libc::ENODEV)))
 }
 
 /// Put a file the driver asks for where the firmware loader looks. One the

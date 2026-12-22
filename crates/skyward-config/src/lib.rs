@@ -344,7 +344,9 @@ impl Default for Modules {
 }
 
 /// The touchscreen, on phones whose touch controller is to be told
-/// something before a recovery can read touches from it.
+/// something before a recovery can read touches from it, whose touch panel
+/// reports axes oriented differently from the display's native mode, or
+/// whose stylus nodes share direct multitouch properties with the panel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Touch {
     /// What is written once the touchscreen's input device has appeared,
@@ -352,6 +354,47 @@ pub struct Touch {
     /// step of starting the controller.
     #[serde(default)]
     pub writes: Vec<Write>,
+    /// Swap raw X and Y before scaling to screen width and height, for a
+    /// portrait touch controller paired with a native landscape display.
+    #[serde(default)]
+    pub swap_xy: bool,
+    /// Mirror X across the screen width after any axis swap.
+    #[serde(default)]
+    pub flip_x: bool,
+    /// Mirror Y across the screen height after any axis swap.
+    #[serde(default)]
+    pub flip_y: bool,
+    /// Input device names (e.g. stylus or pen nodes) to skip when scanning
+    /// `/dev/input`.
+    #[serde(default)]
+    pub ignored_devices: Vec<String>,
+}
+
+impl Touch {
+    /// Map a raw multitouch coordinate `(x, y)` within `(x_range, y_range)`
+    /// to screen pixels in `(0..=w, 0..=h)`, applying `swap_xy` before
+    /// `flip_x` and `flip_y`.
+    pub fn map_position(&self, x: i32, y: i32, x_range: (i32, i32), y_range: (i32, i32), w: f32, h: f32) -> (f32, f32) {
+        let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
+        let mut nx = (x - x_range.0) as f32 / span(x_range);
+        let mut ny = (y - y_range.0) as f32 / span(y_range);
+        if self.swap_xy {
+            std::mem::swap(&mut nx, &mut ny);
+        }
+        if self.flip_x {
+            nx = 1.0 - nx;
+        }
+        if self.flip_y {
+            ny = 1.0 - ny;
+        }
+        (nx * w, ny * h)
+    }
+
+    /// Whether an input device with `name` should be skipped when scanning
+    /// `/dev/input`.
+    pub fn ignores_device(&self, name: Option<&str>) -> bool {
+        name.is_some_and(|name| self.ignored_devices.iter().any(|ignored| ignored == name))
+    }
 }
 
 /// Partitions as the phone itself mounts them.
@@ -533,6 +576,9 @@ impl DeviceConfig {
 
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: DeviceConfig = toml::from_str(text).context("parse device config")?;
+        for name in &cfg.touch.ignored_devices {
+            ensure!(!name.is_empty(), "[touch] ignored_devices: an input device's name cannot be empty");
+        }
         for log in &cfg.wipe.logs {
             let path = Path::new(log);
             let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
@@ -666,6 +712,7 @@ mod tests {
         assert_eq!(cfg.device.os_version_prop, "ro.build.display.id");
         assert_eq!(cfg.modules.sources, default_module_sources());
         assert!(cfg.modules.load.is_empty());
+        assert_eq!(cfg.touch, Touch::default(), "touch defaults leave axes untouched and ignore nothing");
         assert_eq!((cfg.firmware, cfg.wlan, cfg.update), (None, None, None), "a phone may have none of them");
         assert_eq!(cfg.logd, None, "a recovery's own logd usually has all it needs");
     }
@@ -876,6 +923,7 @@ mod tests {
             (include_str!("../../../devices/miro.toml"), "OS3.0.305.0.WOMCNXM"),
             (include_str!("../../../devices/annibale.toml"), "OS3.0.307.0.WPKCNXM"),
             (include_str!("../../../devices/warsaw.toml"), "OS3.0.309.0.WHPCNXM"),
+            (include_str!("../../../devices/sheng.toml"), "OS4.0.4.0.XNXCNXM"),
         ] {
             let stock = DeviceConfig::parse(text).unwrap().stock.expect("a stock build to build on");
             assert_eq!(stock.version, version);
@@ -1030,6 +1078,65 @@ mod tests {
         let required = Wlan { firmware: vec![settings.clone(), Firmware { optional: false, ..address.clone() }], ..wlan.clone() };
         assert_eq!(required, ishtar, "the 13 Ultra's chip, driven the same");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn touch_transform_and_ignored_devices_are_optional_and_validated() {
+        let base = "[device]\ncodename = \"x\"\n";
+        let default = DeviceConfig::parse(base).unwrap();
+        assert!(!default.touch.swap_xy && !default.touch.flip_x && !default.touch.flip_y);
+        assert!(default.touch.ignored_devices.is_empty());
+
+        let configured = DeviceConfig::parse(&format!(
+            "{base}[touch]\nswap_xy = true\nflip_y = true\nignored_devices = [\"NVTCapacitivePen\", \"NVTCapacitivePenM80p\"]\n"
+        ))
+        .unwrap();
+        assert!(configured.touch.swap_xy);
+        assert!(!configured.touch.flip_x);
+        assert!(configured.touch.flip_y);
+        assert_eq!(configured.touch.ignored_devices, ["NVTCapacitivePen", "NVTCapacitivePenM80p"]);
+
+        assert!(DeviceConfig::parse(&format!("{base}[touch]\nignored_devices = [\"\"]\n")).is_err(), "empty device name is refused");
+    }
+
+    #[test]
+    fn touch_maps_sheng_portrait_digitizer_to_landscape_panel_and_ignores_stylus() {
+        let approx = |got: (f32, f32), expected: (f32, f32)| {
+            assert!((got.0 - expected.0).abs() < 0.01 && (got.1 - expected.1).abs() < 0.01, "got {got:?}, expected {expected:?}");
+        };
+        let default = Touch::default();
+        approx(default.map_position(0, 0, (0, 1199), (0, 2607), 1200.0, 2608.0), (0.0, 0.0));
+        approx(default.map_position(1199, 2607, (0, 1199), (0, 2607), 1200.0, 2608.0), (1200.0, 2608.0));
+
+        let sheng = DeviceConfig::parse(include_str!("../../../devices/sheng.toml")).unwrap();
+        assert_eq!(sheng.device.codename, "sheng");
+        assert_eq!((sheng.display.width, sheng.display.height, sheng.display.density), (3048, 2032, 400));
+        assert_eq!(sheng.display.diagonal, Some(12.4));
+        assert_eq!(sheng.modules.load, ["nt36532_touch"]);
+        assert_eq!(sheng.haptics, None);
+        assert_eq!(sheng.logd, None);
+        assert_eq!(sheng.firmware, None);
+        assert_eq!(sheng.backup.efs, ["persist"]);
+        assert!(sheng.touch.swap_xy && !sheng.touch.flip_x && sheng.touch.flip_y);
+        assert_eq!(sheng.touch.ignored_devices, ["NVTCapacitivePen", "NVTCapacitivePenM80p", "NVTCapacitivePenP81c"]);
+
+        let (xr, yr, w, h) = ((0, 20319), (0, 30479), 3048.0, 2032.0);
+        approx(sheng.touch.map_position(20319, 0, xr, yr, w, h), (0.0, 0.0));
+        approx(sheng.touch.map_position(20319, 30479, xr, yr, w, h), (w, 0.0));
+        approx(sheng.touch.map_position(0, 0, xr, yr, w, h), (0.0, h));
+        approx(sheng.touch.map_position(0, 30479, xr, yr, w, h), (w, h));
+        approx(sheng.touch.map_position(5080, 7620, (0, 20320), (0, 30480), w, h), (762.0, 1524.0));
+
+        // Flip-X and 90-degree clockwise checks (flips applied after swap).
+        let cw = Touch { swap_xy: true, flip_x: true, ..Touch::default() };
+        approx(cw.map_position(0, 200, (0, 100), (0, 200), 400.0, 200.0), (0.0, 0.0));
+        approx(cw.map_position(25, 50, (0, 100), (0, 200), 400.0, 200.0), (300.0, 50.0));
+
+        assert!(sheng.touch.ignores_device(Some("NVTCapacitivePen")));
+        assert!(sheng.touch.ignores_device(Some("NVTCapacitivePenM80p")));
+        assert!(sheng.touch.ignores_device(Some("NVTCapacitivePenP81c")));
+        assert!(!sheng.touch.ignores_device(Some("NVTCapacitiveTouchScreen")));
+        assert!(!sheng.touch.ignores_device(None));
     }
 
     #[test]

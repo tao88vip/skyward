@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -115,6 +117,7 @@ pub struct Space {
 }
 
 /// The room in the filesystem that holds `path`.
+#[cfg(unix)]
 pub fn space(path: &Path) -> io::Result<Space> {
     let s = statvfs(path)?;
     // The counts are 32 bits on some hosts and 64 on the phone.
@@ -123,7 +126,14 @@ pub fn space(path: &Path) -> io::Result<Space> {
     Ok(Space { total: blocks * size, free: free * size, available: available * size })
 }
 
+/// The room in the filesystem that holds `path`.
+#[cfg(not(unix))]
+pub fn space(_path: &Path) -> io::Result<Space> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "statvfs is unix-only"))
+}
+
 /// What the kernel says of the filesystem that holds `path`.
+#[cfg(unix)]
 fn statvfs(path: &Path) -> io::Result<libc::statvfs> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
